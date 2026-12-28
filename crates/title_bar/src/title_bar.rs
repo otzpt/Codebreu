@@ -328,11 +328,19 @@ impl Render for TitleBar {
                 .h_full()
                 .gap_0p5()
                 // Codebreu brand mark at the far left of the title bar.
+                // Two icons, because an icon can only have one color.
                 .child(
                     h_flex().px_1p5().child(
-                        Icon::from_path("icons/codebreu.svg")
-                            .size(IconSize::Medium)
-                            .color(Color::Accent),
+                        div()
+                            .relative()
+                            .child(Icon::from_path("icons/codebreu.svg").size(IconSize::Medium))
+                            .child(
+                                div().absolute().top_0().left_0().child(
+                                    Icon::from_path("icons/codebreu_cursor.svg")
+                                        .size(IconSize::Medium)
+                                        .color(Color::Accent),
+                                ),
+                            ),
                     ),
                 )
                 .map(|title_bar| {
