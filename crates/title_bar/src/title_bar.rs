@@ -48,7 +48,8 @@ use std::sync::Arc;
 use theme::ActiveTheme;
 use ui::{
     Avatar, ButtonLike, ContextMenu, ContextMenuEntry, IconWithIndicator, Indicator, PopoverMenu,
-    PopoverMenuHandle, TintColor, Tooltip, prelude::*, utils::platform_title_bar_height,
+    PopoverMenuHandle, TintColor, Tooltip, codebreu_logo, prelude::*,
+    utils::platform_title_bar_height,
 };
 use update_version::UpdateVersion;
 use util::ResultExt;
@@ -328,20 +329,10 @@ impl Render for TitleBar {
                 .h_full()
                 .gap_0p5()
                 // Codebreu brand mark at the far left of the title bar.
-                // Two icons, because an icon can only have one color.
                 .child(
-                    h_flex().px_1p5().child(
-                        div()
-                            .relative()
-                            .child(Icon::from_path("icons/codebreu.svg").size(IconSize::Medium))
-                            .child(
-                                div().absolute().top_0().left_0().child(
-                                    Icon::from_path("icons/codebreu_cursor.svg")
-                                        .size(IconSize::Medium)
-                                        .color(Color::Accent),
-                                ),
-                            ),
-                    ),
+                    h_flex()
+                        .px_1p5()
+                        .child(codebreu_logo(IconSize::Medium.rems())),
                 )
                 .map(|title_bar| {
                     let mut render_project_items = title_bar_settings.show_branch_name

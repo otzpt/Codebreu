@@ -15,6 +15,7 @@ use crate::traits::transformable::Transformable;
 #[strum(serialize_all = "snake_case")]
 pub enum VectorName {
     BusinessStamp,
+    CodebreuCursor,
     VipStamp,
     Grid,
     ProTrialStamp,
@@ -30,6 +31,23 @@ impl VectorName {
         let file_stem: &'static str = self.into();
         format!("images/{file_stem}.svg").into()
     }
+}
+
+/// The Codebreu logo: a "C" in the text color with a cursor in the accent color.
+///
+/// It is drawn as two vectors, because a [`Vector`] can only have one color.
+pub fn codebreu_logo(size: Rems) -> impl IntoElement {
+    div()
+        .relative()
+        .flex_none()
+        .child(Vector::square(VectorName::ZedLogo, size))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .child(Vector::square(VectorName::CodebreuCursor, size).color(Color::Accent)),
+        )
 }
 
 /// A vector image, such as an SVG.
