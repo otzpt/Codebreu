@@ -72,6 +72,7 @@ use util::{ResultExt, debug_panic, markdown::MarkdownCodeBlock, paths::PathStyle
 use uuid::Uuid;
 
 const TOOL_CANCELED_MESSAGE: &str = "Tool canceled by user";
+const RESEND_TOOL_CALL_MESSAGE: &str = "Your last tool call was written inside your thinking, so it did not run. Send it again as a tool call.";
 const TOOL_CALL_INTERRUPTED_BY_FOLLOW_UP_MESSAGE: &str =
     "Permission denied: user sent a follow-up message instead of approving the tool call.";
 pub(crate) const FOLLOW_UP_PERMISSION_DENIED_OPTION_ID: &str = "follow_up_permission_denied";
@@ -621,6 +622,23 @@ fn codeblock_tag(full_path: &Path, line_range: Option<&RangeInclusive<u32>>) -> 
 }
 
 impl AgentMessage {
+    /// Whether the model ended its turn with nothing but thinking that contains
+    /// tool call markup. Some local models do this, and the call never runs.
+    fn wrote_tool_call_in_thinking(&self) -> bool {
+        let mut found_markup = false;
+        for content in &self.content {
+            match content {
+                AgentMessageContent::Text(text) if text.trim().is_empty() => {}
+                AgentMessageContent::Text(_) | AgentMessageContent::ToolUse(_) => return false,
+                AgentMessageContent::Thinking { text, .. } => {
+                    found_markup |= text.contains("<tool_call>") || text.contains("<function=");
+                }
+                AgentMessageContent::RedactedThinking(_) => {}
+            }
+        }
+        found_markup
+    }
+
     pub fn to_markdown(&self) -> String {
         let mut markdown = String::new();
 
@@ -3109,6 +3127,7 @@ impl Thread {
         let mut intent = CompletionIntent::UserPrompt;
         // Set when a refusal fallback occurs so subsequent iterations use the fallback model.
         let mut refusal_fallback_model: Option<LanguageModel> = None;
+        let mut asked_to_resend_tool_call = false;
         loop {
             if *cancellation_rx.borrow() {
                 return Ok(());
@@ -3210,7 +3229,13 @@ impl Thread {
                     .ok_or_else(|| anyhow!(NoModelConfiguredError))?;
                 let provider = LanguageModelRegistry::read_global(cx).provider_for_model(&model);
                 this.refresh_turn_tools(cx);
-                let request = this.build_completion_request(intent, cx)?;
+                let mut request = this.build_completion_request(intent, cx)?;
+                if asked_to_resend_tool_call
+                    && matches!(this.last_message(), Some(Message::Resume))
+                    && let Some(message) = request.messages.last_mut()
+                {
+                    message.content = vec![RESEND_TOOL_CALL_MESSAGE.into()];
+                }
                 this.current_request_token_usage = TokenUsage::default();
                 anyhow::Ok((model, provider, request))
             })??;
@@ -3483,8 +3508,30 @@ impl Thread {
                     }
                 })?;
             } else if end_turn {
-                return Ok(());
+                let should_resend = this.update(cx, |this, _| {
+                    let wrote_tool_call_in_thinking = matches!(
+                        this.last_message(),
+                        Some(Message::Agent(message)) if message.wrote_tool_call_in_thinking()
+                    );
+                    wrote_tool_call_in_thinking && !this.end_turn_at_next_boundary()
+                })?;
+                if !should_resend {
+                    return Ok(());
+                }
+                if asked_to_resend_tool_call {
+                    return Err(anyhow!(
+                        "The model wrote its tool call inside its thinking twice, so the tool did not run. Try sending your message again."
+                    ));
+                }
+                log::warn!("Model wrote its tool call inside its thinking, asking it to resend");
+                asked_to_resend_tool_call = true;
+                attempt = 0;
+                intent = CompletionIntent::UserPrompt;
+                this.update(cx, |this, _| {
+                    this.messages.push(Arc::new(Message::Resume));
+                })?;
             } else {
+                asked_to_resend_tool_call = false;
                 let end_at_boundary =
                     this.update(cx, |this, _| this.end_turn_at_next_boundary())?;
                 if end_at_boundary {
