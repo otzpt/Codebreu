@@ -8,6 +8,7 @@ use std::{
     fmt::{Display, Formatter},
     sync::Arc,
 };
+use url::{Host, Url};
 
 use crate::AuthenticateError;
 
@@ -35,6 +36,20 @@ pub enum LoadStatus {
 pub struct ApiKey {
     source: ApiKeySource,
     key: Arc<str>,
+}
+
+/// Whether `api_url` points at a server on this computer. Those usually run
+/// without an API key.
+pub fn is_local_server_url(api_url: &str) -> bool {
+    let Ok(url) = Url::parse(api_url) else {
+        return false;
+    };
+    match url.host() {
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
 }
 
 pub fn set_credentials_read_gate<G: Global>(is_disabled: fn(&App) -> bool, cx: &mut App) {
@@ -385,6 +400,29 @@ mod tests {
 
     const URL: &str = "provider";
     const OTHER_URL: &str = "other-provider";
+
+    #[test]
+    fn test_is_local_server_url() {
+        for url in [
+            "http://localhost:8080/v1",
+            "http://LOCALHOST/v1",
+            "http://127.0.0.1:8080/v1",
+            "http://[::1]:8080/v1",
+        ] {
+            assert!(is_local_server_url(url), "{url} is local");
+        }
+        for url in [
+            "",
+            "localhost:8080/v1",
+            "https://api.openai.com/v1",
+            "https://localhost.example.com/v1",
+            "https://127.0.0.1.example.com/v1",
+            "https://localhost@example.com/v1",
+            "http://192.168.1.20:8080/v1",
+        ] {
+            assert!(!is_local_server_url(url), "{url} is not local");
+        }
+    }
 
     #[gpui::test]
     async fn test_cached_miss_and_explicit_retry(cx: &mut TestAppContext) {

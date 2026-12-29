@@ -148,9 +148,8 @@ impl OpenAiCompatibleLanguageModelProvider {
         let http_client = self.http_client.clone();
 
         let (api_key, api_url, extra_headers) = self.state.read_with(cx, |state, _cx| {
-            let api_url = &state.settings.api_url;
             (
-                state.api_key_state.key(api_url),
+                state.api_key(),
                 state.settings.api_url.clone(),
                 state.settings.custom_headers.clone(),
             )
@@ -193,9 +192,8 @@ impl OpenAiCompatibleLanguageModelProvider {
         let http_client = self.http_client.clone();
 
         let (api_key, api_url, extra_headers) = self.state.read_with(cx, |state, _cx| {
-            let api_url = &state.settings.api_url;
             (
-                state.api_key_state.key(api_url),
+                state.api_key(),
                 state.settings.api_url.clone(),
                 state.settings.custom_headers.clone(),
             )
