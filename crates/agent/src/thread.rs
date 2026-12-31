@@ -3223,7 +3223,7 @@ impl Thread {
             // mid-turn changes (e.g. the user switches model, toggles tools,
             // or changes profile) take effect between tool-call rounds.
             // If a refusal fallback is active, use that model instead.
-            let (model, provider, request, request_had_tools) = this.update(cx, |this, cx| {
+            let (model, provider, request, had_tools) = this.update(cx, |this, cx| {
                 let model = refusal_fallback_model
                     .clone()
                     .or_else(|| this.model().cloned())
@@ -3237,9 +3237,9 @@ impl Thread {
                 {
                     message.content = vec![RESEND_TOOL_CALL_MESSAGE.into()];
                 }
-                let request_had_tools = !request.tools.is_empty();
+                let had_tools = !request.tools.is_empty();
                 this.current_request_token_usage = TokenUsage::default();
-                anyhow::Ok((model, provider, request, request_had_tools))
+                anyhow::Ok((model, provider, request, had_tools))
             })??;
 
             telemetry::event!(
@@ -3515,9 +3515,7 @@ impl Thread {
                         this.last_message(),
                         Some(Message::Agent(message)) if message.wrote_tool_call_in_thinking()
                     );
-                    request_had_tools
-                        && wrote_tool_call_in_thinking
-                        && !this.end_turn_at_next_boundary()
+                    had_tools && wrote_tool_call_in_thinking && !this.end_turn_at_next_boundary()
                 })?;
                 if !should_resend {
                     return Ok(());
