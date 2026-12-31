@@ -556,6 +556,7 @@ async fn test_tool_call_inside_thinking_is_requested_again(cx: &mut TestAppConte
         signature: None,
     };
     let leaked_call = "I will write it.\n<tool_call>\n<function=write_file>";
+    thread.update(cx, |thread, _| thread.add_tool(EchoTool));
 
     let events = thread
         .update(cx, |thread, cx| {
@@ -611,6 +612,57 @@ async fn test_tool_call_inside_thinking_is_requested_again(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn test_resend_request_survives_compaction(cx: &mut TestAppContext) {
+    let ThreadTest {
+        model,
+        fake,
+        thread,
+        ..
+    } = setup(cx, TestModel::Fake).await;
+    thread.update(cx, |thread, _| thread.add_tool(EchoTool));
+
+    let _events = thread
+        .update(cx, |thread, cx| {
+            thread.send(ClientUserMessageId::new(), ["Write scores.h"], cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    fake.send_last_event(
+        &model,
+        LanguageModelCompletionEvent::UsageUpdate(TokenUsage {
+            input_tokens: 950_000,
+            ..Default::default()
+        }),
+    );
+    fake.send_last_event(
+        &model,
+        LanguageModelCompletionEvent::Thinking {
+            text: "I will write it.\n<tool_call>\n<function=write_file>".to_string(),
+            signature: None,
+        },
+    );
+    fake.end_last(&model);
+    cx.run_until_parked();
+
+    let compaction = fake.pending_completions().pop().unwrap();
+    assert_eq!(
+        compaction.intent,
+        Some(CompletionIntent::ThreadContextSummarization)
+    );
+    fake.send_last_text(&model, "The user wants scores.h");
+    fake.end_last(&model);
+    cx.run_until_parked();
+
+    let completion = fake.pending_completions().pop().unwrap();
+    let last_message = completion.messages.last().unwrap();
+    assert!(
+        last_message
+            .string_contents()
+            .contains("written inside your thinking")
+    );
+}
+
+#[gpui::test]
 async fn test_tool_call_inside_thinking_without_tools_ends_turn(cx: &mut TestAppContext) {
     let ThreadTest {
         model,
@@ -619,6 +671,7 @@ async fn test_tool_call_inside_thinking_without_tools_ends_turn(cx: &mut TestApp
         ..
     } = setup(cx, TestModel::Fake).await;
     thread.update(cx, |thread, cx| {
+        thread.add_tool(EchoTool);
         thread.set_profile(AgentProfileId("minimal".into()), cx);
     });
     let events = thread

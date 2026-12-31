@@ -4976,8 +4976,9 @@ impl Thread {
         }
 
         // Even with usage (reported before the stream failed), a trailing prompt has no reply yet, so keep it out of the summary.
+        // The same goes for a trailing resume, which can carry the request to resend a tool call.
         let insertion_ix = match self.messages.last().map(|message| &**message) {
-            Some(Message::User(_)) => self.messages.len().saturating_sub(1),
+            Some(Message::User(_) | Message::Resume) => self.messages.len().saturating_sub(1),
             _ => self.messages.len(),
         };
         if insertion_ix == 0 {
