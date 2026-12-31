@@ -92,6 +92,16 @@ impl<S: ApiCompatibleProviderSettings> ApiCompatibleProviderState<S> {
         )
     }
 
+    pub fn load_api_key(&mut self, cx: &mut Context<Self>) -> Task<Result<(), AuthenticateError>> {
+        let api_url = SharedString::new(self.settings.api_url());
+        self.api_key_state.load_cached(
+            api_url,
+            |this| &mut this.api_key_state,
+            self.credentials_provider.clone(),
+            cx,
+        )
+    }
+
     pub fn update_settings(&mut self, settings: S, cx: &mut Context<Self>) {
         if self.settings != settings {
             let api_url = SharedString::new(settings.api_url());
@@ -366,5 +376,65 @@ mod tests {
         local.read_with(cx, |state, _| {
             assert_eq!(state.api_key().as_deref(), Some("real-key"));
         });
+    }
+
+    #[gpui::test]
+    async fn test_api_key_load_waits_and_keeps_local_fallback(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+        let new_state = |id: &str,
+                         url: &'static str,
+                         credentials: Arc<FakeCredentialsProvider>,
+                         cx: &mut TestAppContext| {
+            let state = cx.update(|cx| {
+                ApiCompatibleProviderState::<TestSettings>::new(
+                    id.into(),
+                    credentials,
+                    |_, _| None,
+                    cx,
+                )
+            });
+            state.update(cx, |state, cx| state.update_settings(TestSettings(url), cx));
+            state
+        };
+
+        let remote_url = "https://api.example.com/v1";
+        let credentials = Arc::new(FakeCredentialsProvider::default());
+        credentials
+            .state
+            .lock()
+            .keys
+            .insert(remote_url.to_string(), b"stored-key".to_vec());
+        let release = credentials.defer_read(remote_url);
+        let remote = new_state("test-waiting-for-key", remote_url, credentials.clone(), cx);
+        cx.run_until_parked();
+        remote.read_with(cx, |state, _| assert_eq!(state.api_key(), None));
+
+        let load = remote.update(cx, |state, cx| state.load_api_key(cx));
+        cx.run_until_parked();
+        remote.read_with(cx, |state, _| assert_eq!(state.api_key(), None));
+        release.send(()).expect("pending read remains live");
+        load.await.expect("pending key load");
+        remote.read_with(cx, |state, _| {
+            assert_eq!(state.api_key().as_deref(), Some("stored-key"));
+        });
+        credentials.assert_reads(&[remote_url]);
+
+        let local_url = "http://127.0.0.1:8080/v1";
+        let credentials = Arc::new(FakeCredentialsProvider::default());
+        credentials.state.lock().fail_reads = true;
+        let release = credentials.defer_read(local_url);
+        let local = new_state("test-waiting-local", local_url, credentials.clone(), cx);
+        cx.run_until_parked();
+        let load = local.update(cx, |state, cx| state.load_api_key(cx));
+        cx.run_until_parked();
+        release.send(()).expect("pending read remains live");
+        load.await.expect("pending key load");
+        local.read_with(cx, |state, _| {
+            assert_eq!(state.api_key().as_deref(), Some(LOCAL_SERVER_API_KEY));
+        });
+        credentials.assert_reads(&[local_url]);
     }
 }
