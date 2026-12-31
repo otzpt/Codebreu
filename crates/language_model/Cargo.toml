@@ -31,6 +31,7 @@ language_model_core.workspace = true
 log.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 credentials_provider = { workspace = true, features = ["test-support"] }

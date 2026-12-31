@@ -5,10 +5,14 @@ use anyhow::Result;
 use convert_case::{Case, Casing};
 use credentials_provider::CredentialsProvider;
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Task, TaskExt, Window};
-use language_model::{ApiKeyState, AuthenticateError, EnvVar};
+use language_model::{ApiKeyState, AuthenticateError, EnvVar, is_local_server_url};
 use settings::SettingsStore;
 use ui::{ElevationIndex, Tooltip, prelude::*};
 use ui_input::InputField;
+
+/// Sent to local servers when the user has not set a key, because the request
+/// always has an authorization header. A server without a key ignores it.
+const LOCAL_SERVER_API_KEY: &str = "local";
 
 pub trait ApiCompatibleProviderSettings: Clone + Default + PartialEq + 'static {
     fn api_url(&self) -> &str;
@@ -53,7 +57,14 @@ impl<S: ApiCompatibleProviderSettings> ApiCompatibleProviderState<S> {
     }
 
     pub fn is_authenticated(&self) -> bool {
-        self.api_key_state.has_key()
+        self.api_key_state.has_key() || is_local_server_url(self.settings.api_url())
+    }
+
+    pub fn api_key(&self) -> Option<Arc<str>> {
+        let api_url = self.settings.api_url();
+        self.api_key_state
+            .key(api_url)
+            .or_else(|| is_local_server_url(api_url).then(|| LOCAL_SERVER_API_KEY.into()))
     }
 
     pub fn set_api_key(
@@ -196,7 +207,7 @@ impl<S: ApiCompatibleProviderSettings> ApiCompatibleProviderConfigurationView<S>
     }
 
     fn should_render_editor(&self, cx: &Context<Self>) -> bool {
-        !self.state.read(cx).is_authenticated()
+        !self.state.read(cx).api_key_state.has_key()
     }
 }
 
@@ -210,9 +221,11 @@ impl<S: ApiCompatibleProviderSettings> Render for ApiCompatibleProviderConfigura
         let api_key_section = if self.should_render_editor(cx) {
             v_flex()
                 .on_action(cx.listener(Self::save_api_key))
-                .child(Label::new(format!(
-                    "To use Codebreu's agent with an {provider_name}-compatible provider, you need to add an API key."
-                )))
+                .child(Label::new(if state.is_authenticated() {
+                    "This server runs on your computer. Add an API key only if you set one on the server.".to_string()
+                } else {
+                    format!("To use Codebreu's agent with an {provider_name}-compatible provider, you need to add an API key.")
+                }))
                 .child(
                     div()
                         .pt(DynamicSpacing::Base04.rems(cx))
@@ -294,5 +307,64 @@ impl<S: ApiCompatibleProviderSettings> Render for ApiCompatibleProviderConfigura
                 )
                 .into_any()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use credentials_provider::test_support::FakeCredentialsProvider;
+    use gpui::TestAppContext;
+
+    #[derive(Clone, Default, PartialEq)]
+    struct TestSettings(&'static str);
+
+    impl ApiCompatibleProviderSettings for TestSettings {
+        fn api_url(&self) -> &str {
+            self.0
+        }
+    }
+
+    #[gpui::test]
+    async fn test_only_local_servers_work_without_an_api_key(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+        let new_state = |url: &'static str, cx: &mut TestAppContext| {
+            let state = cx.update(|cx| {
+                ApiCompatibleProviderState::<TestSettings>::new(
+                    "test-provider-without-env-var".into(),
+                    Arc::new(FakeCredentialsProvider::default()),
+                    |_, _| None,
+                    cx,
+                )
+            });
+            state.update(cx, |state, cx| state.update_settings(TestSettings(url), cx));
+            cx.run_until_parked();
+            state
+        };
+
+        let remote = new_state("https://api.example.com/v1", cx);
+        remote.read_with(cx, |state, _| {
+            assert!(!state.is_authenticated());
+            assert_eq!(state.api_key(), None);
+        });
+
+        let local = new_state("http://127.0.0.1:8080/v1", cx);
+        local.read_with(cx, |state, _| {
+            assert!(state.is_authenticated());
+            assert_eq!(state.api_key().as_deref(), Some(LOCAL_SERVER_API_KEY));
+        });
+
+        local
+            .update(cx, |state, cx| {
+                state.set_api_key(Some("real-key".into()), cx)
+            })
+            .await
+            .unwrap();
+        local.read_with(cx, |state, _| {
+            assert_eq!(state.api_key().as_deref(), Some("real-key"));
+        });
     }
 }
