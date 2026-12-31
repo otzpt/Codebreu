@@ -588,6 +588,19 @@ async fn test_tool_call_inside_thinking_is_requested_again(cx: &mut TestAppConte
             thread.send(ClientUserMessageId::new(), ["Write scores.h"], cx)
         })
         .unwrap();
+    cx.run_until_parked();
+
+    // Later requests repeat what the model was told.
+    let texts = |request: &LanguageModelRequest| {
+        request
+            .messages
+            .iter()
+            .map(|message| message.string_contents())
+            .collect::<Vec<_>>()
+    };
+    let later_request = fake.pending_completions().pop().unwrap();
+    assert!(texts(&later_request).starts_with(&texts(&completion)));
+
     for _ in 0..2 {
         cx.run_until_parked();
         fake.send_last_event(&model, think(leaked_call));

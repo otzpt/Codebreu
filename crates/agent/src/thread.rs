@@ -3230,13 +3230,7 @@ impl Thread {
                     .ok_or_else(|| anyhow!(NoModelConfiguredError))?;
                 let provider = LanguageModelRegistry::read_global(cx).provider_for_model(&model);
                 this.refresh_turn_tools(cx);
-                let mut request = this.build_completion_request(intent, cx)?;
-                if asked_to_resend_tool_call
-                    && matches!(this.last_message(), Some(Message::Resume))
-                    && let Some(message) = request.messages.last_mut()
-                {
-                    message.content = vec![RESEND_TOOL_CALL_MESSAGE.into()];
-                }
+                let request = this.build_completion_request(intent, cx)?;
                 let had_tools = !request.tools.is_empty();
                 this.current_request_token_usage = TokenUsage::default();
                 anyhow::Ok((model, provider, request, had_tools))
@@ -5487,8 +5481,8 @@ fn extend_request_history_until(
 ) {
     let end_ix = end_ix.min(messages.len());
     let Some(compaction_ix) = latest_compaction_message_ix_before(messages, end_ix) else {
-        for message in &messages[..end_ix] {
-            request_messages.extend(message.to_request());
+        for ix in 0..end_ix {
+            request_messages.extend(history_message_to_request(messages, ix));
         }
         return;
     };
@@ -5503,9 +5497,32 @@ fn extend_request_history_until(
         ));
     }
 
-    for message in &messages[compaction_ix..end_ix] {
-        request_messages.extend(message.to_request());
+    for ix in compaction_ix..end_ix {
+        request_messages.extend(history_message_to_request(messages, ix));
     }
+}
+
+/// A resume message asks for a lost tool call again when the reply before it
+/// only wrote one in its thinking. This is read from the history, so that every
+/// later request repeats what the model was told.
+fn history_message_to_request(
+    messages: &[Arc<Message>],
+    ix: usize,
+) -> Vec<LanguageModelRequestMessage> {
+    let mut request_messages = messages[ix].to_request();
+    if matches!(&*messages[ix], Message::Resume)
+        && let Some(Message::Agent(reply)) = messages[..ix]
+            .iter()
+            .rev()
+            .map(|message| &**message)
+            .find(|message| !matches!(message, Message::Compaction(_)))
+        && reply.wrote_tool_call_in_thinking()
+    {
+        for message in &mut request_messages {
+            message.content = vec![RESEND_TOOL_CALL_MESSAGE.into()];
+        }
+    }
+    request_messages
 }
 
 fn latest_compaction_message_ix_before(messages: &[Arc<Message>], end_ix: usize) -> Option<usize> {
