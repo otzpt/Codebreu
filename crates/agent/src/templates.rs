@@ -157,6 +157,35 @@ mod tests {
     }
 
     #[test]
+    fn test_system_prompt_names_only_available_editing_tools() {
+        let both = render_with_tools(&["read_file", "edit_file", "write_file"]);
+        assert!(both.contains(
+            "When the user asks you to create a file, call `write_file`. When they ask you to change code, call `read_file` and then `edit_file`."
+        ));
+        assert!(both.contains("your own `write_file` or `edit_file` call worked"));
+
+        let write_only = render_with_tools(&["read_file", "write_file"]);
+        assert!(write_only.contains("`write_file`"));
+        assert!(!write_only.contains("`edit_file`"));
+        assert!(!write_only.contains("You have no tool for editing files in this mode"));
+        assert!(write_only.contains("your own `write_file` call worked"));
+
+        let edit_only = render_with_tools(&["read_file", "edit_file"]);
+        assert!(edit_only.contains("`edit_file`"));
+        assert!(!edit_only.contains("`write_file`"));
+        assert!(!edit_only.contains("You have no tool for editing files in this mode"));
+        assert!(edit_only.contains("your own `edit_file` call worked"));
+
+        let neither = render_with_tools(&["read_file", "grep", "find_path"]);
+        assert!(!neither.contains("`edit_file`"));
+        assert!(!neither.contains("`write_file`"));
+        assert!(neither.contains("You have no tool for editing files in this mode"));
+        assert!(
+            neither.contains("Put each change under the heading `Suggested change (not applied)`")
+        );
+    }
+
+    #[test]
     fn test_system_prompt_renders_user_agents_md_before_project_rules() {
         use prompt_store::{ProjectContext, RulesFileContext, WorktreeContext};
         use util::rel_path::RelPath;
