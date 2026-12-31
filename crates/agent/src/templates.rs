@@ -120,6 +120,42 @@ mod tests {
         assert!(rendered.contains("test-model"));
     }
 
+    fn render_with_tools(tools: &[&'static str]) -> String {
+        let project = prompt_store::ProjectContext::default();
+        SystemPromptTemplate {
+            project: &project,
+            available_tools: tools.iter().map(|tool| (*tool).into()).collect(),
+            model_name: None,
+            date: "2026-01-01".to_string(),
+            user_agents_md: None,
+            sandboxing: true,
+            is_linux: true,
+            is_windows: false,
+            shell: "bash".to_string(),
+        }
+        .render(&Templates::new())
+        .unwrap()
+    }
+
+    #[test]
+    fn test_system_prompt_only_mentions_edit_and_terminal_tools_when_available() {
+        let read_only = render_with_tools(&["read_file", "grep", "find_path"]);
+        for tool in ["`edit_file`", "`write_file`", "`terminal`", "`timeout_ms`"] {
+            assert!(
+                !read_only.contains(tool),
+                "read-only prompt mentions {tool}"
+            );
+        }
+        assert!(read_only.contains("You have no tool for editing files in this mode"));
+        assert!(read_only.contains("You cannot run commands in this mode"));
+
+        let write = render_with_tools(&["read_file", "edit_file", "write_file", "terminal"]);
+        for tool in ["`edit_file`", "`write_file`", "`terminal`", "`timeout_ms`"] {
+            assert!(write.contains(tool), "write prompt does not mention {tool}");
+        }
+        assert!(!write.contains("in this mode"));
+    }
+
     #[test]
     fn test_system_prompt_renders_user_agents_md_before_project_rules() {
         use prompt_store::{ProjectContext, RulesFileContext, WorktreeContext};

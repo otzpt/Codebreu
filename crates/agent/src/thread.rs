@@ -39,6 +39,7 @@ use gpui::{
     WeakEntity,
 };
 use heck::ToSnakeCase as _;
+use itertools::Itertools as _;
 use language_model::{
     CompletionIntent, LanguageModel, LanguageModelCompletionError, LanguageModelCompletionEvent,
     LanguageModelId, LanguageModelImage, LanguageModelProviderId, LanguageModelRegistry,
@@ -3963,7 +3964,7 @@ impl Thread {
         self.send_or_update_tool_use(&tool_use, title, kind, owning_message_ix, event_stream);
 
         let Some(tool) = tool else {
-            let content = format!("No tool named {} exists", tool_use.name);
+            let content = self.missing_tool_message(&tool_use.name);
             return Some(Task::ready((
                 owning_message_ix,
                 LanguageModelToolResult {
@@ -4190,7 +4191,7 @@ impl Thread {
         let tool = self.tool(tool_use.name.as_ref());
 
         let Some(tool) = tool else {
-            let content = format!("No tool named {} exists", tool_use.name);
+            let content = self.missing_tool_message(&tool_use.name);
             return Some(Task::ready((
                 owning_message_ix,
                 LanguageModelToolResult {
@@ -4699,6 +4700,26 @@ impl Thread {
 
     fn tool(&self, name: &str) -> Option<Arc<dyn AnyAgentTool>> {
         self.running_turn.as_ref()?.tools.get(name).cloned()
+    }
+
+    /// Names the tools that do exist, because models retry a missing tool when
+    /// the error only says that it is missing.
+    fn missing_tool_message(&self, name: &str) -> String {
+        let available = self
+            .running_turn
+            .as_ref()
+            .map(|turn| turn.tools.keys().join(", "))
+            .unwrap_or_default();
+        if available.is_empty() {
+            format!(
+                "No tool named {name} is available. Do not call it again. No tools are available."
+            )
+        } else {
+            format!(
+                "No tool named {name} is available. Do not call it again. \
+                 Available tools: {available}."
+            )
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]

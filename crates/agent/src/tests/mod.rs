@@ -1142,6 +1142,10 @@ async fn test_tool_hallucination(cx: &mut TestAppContext) {
         ..
     } = setup(cx, TestModel::Fake).await;
 
+    thread.update(cx, |thread, _cx| {
+        thread.add_tool(EchoTool);
+    });
+
     let mut events = thread
         .update(cx, |thread, cx| {
             thread.send(ClientUserMessageId::new(), ["abc"], cx)
@@ -1174,6 +1178,22 @@ async fn test_tool_hallucination(cx: &mut TestAppContext) {
     assert_eq!(
         update.status,
         MaybeUndefined::Value(acp_v2::ToolCallStatus::Failed)
+    );
+
+    cx.run_until_parked();
+    let completion = fake.pending_completions().pop().unwrap();
+    let message = completion.messages.last().unwrap();
+    let [language_model::MessageContent::ToolResult(result)] = message.content.as_slice() else {
+        panic!("expected one tool result, got {:?}", message.content);
+    };
+    assert!(result.is_error);
+    assert_eq!(
+        result.content,
+        vec![
+            "No tool named nonexistent_tool is available. Do not call it again. \
+             Available tools: echo."
+                .into()
+        ]
     );
 }
 
