@@ -611,6 +611,42 @@ async fn test_tool_call_inside_thinking_is_requested_again(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn test_tool_call_inside_thinking_without_tools_ends_turn(cx: &mut TestAppContext) {
+    let ThreadTest {
+        model,
+        fake,
+        thread,
+        ..
+    } = setup(cx, TestModel::Fake).await;
+    thread.update(cx, |thread, cx| {
+        thread.set_profile(AgentProfileId("minimal".into()), cx);
+    });
+    let events = thread
+        .update(cx, |thread, cx| {
+            thread.send(ClientUserMessageId::new(), ["Write scores.h"], cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let completion = fake.pending_completions().pop().unwrap();
+    assert!(
+        completion.tools.is_empty(),
+        "minimal profile should send no tools"
+    );
+    fake.send_last_event(
+        &model,
+        LanguageModelCompletionEvent::Thinking {
+            text: "I will write it.\n<tool_call>\n<function=write_file>".to_string(),
+            signature: None,
+        },
+    );
+    fake.end_last(&model);
+    cx.run_until_parked();
+    assert_eq!(fake.pending_completions().len(), 0);
+    let events: Vec<Result<ThreadEvent>> = events.collect().await;
+    assert_eq!(stop_events(events), vec![acp_v2::StopReason::EndTurn]);
+}
+
+#[gpui::test]
 async fn test_thinking_allowed_when_model_cannot_disable_thinking(cx: &mut TestAppContext) {
     let ThreadTest {
         model,
