@@ -778,6 +778,10 @@ pub struct AgentMessage {
     pub(crate) content: Vec<AgentMessageContent>,
     pub(crate) tool_results: IndexMap<LanguageModelToolUseId, LanguageModelToolResult>,
     pub(crate) reasoning_details: Option<Arc<serde_json::Value>>,
+    /// The model wrote its tool call inside its thinking and was asked to send
+    /// it again. The resume message after this one carries that request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) asked_to_resend_tool_call: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3524,6 +3528,12 @@ impl Thread {
                 attempt = 0;
                 intent = CompletionIntent::UserPrompt;
                 this.update(cx, |this, _| {
+                    if let Some(Message::Agent(reply)) = this.last_message() {
+                        let mut reply = reply.clone();
+                        reply.asked_to_resend_tool_call = true;
+                        this.messages.pop();
+                        this.messages.push(Arc::new(Message::Agent(reply)));
+                    }
                     this.messages.push(Arc::new(Message::Resume));
                 })?;
             } else {
@@ -5502,9 +5512,9 @@ fn extend_request_history_until(
     }
 }
 
-/// A resume message asks for a lost tool call again when the reply before it
-/// only wrote one in its thinking. This is read from the history, so that every
-/// later request repeats what the model was told.
+/// A resume message asks for a lost tool call again when the reply before it is
+/// marked for that. This is read from the history, so that every later request
+/// repeats what the model was told.
 fn history_message_to_request(
     messages: &[Arc<Message>],
     ix: usize,
@@ -5516,7 +5526,7 @@ fn history_message_to_request(
             .rev()
             .map(|message| &**message)
             .find(|message| !matches!(message, Message::Compaction(_)))
-        && reply.wrote_tool_call_in_thinking()
+        && reply.asked_to_resend_tool_call
     {
         for message in &mut request_messages {
             message.content = vec![RESEND_TOOL_CALL_MESSAGE.into()];
@@ -10257,6 +10267,7 @@ mod tests {
                     ],
                     tool_results,
                     reasoning_details: None,
+                    asked_to_resend_tool_call: false,
                 })));
 
                 thread.replay(cx)

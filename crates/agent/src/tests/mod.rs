@@ -710,6 +710,15 @@ async fn test_tool_call_inside_thinking_without_tools_ends_turn(cx: &mut TestApp
     assert_eq!(fake.pending_completions().len(), 0);
     let events: Vec<Result<ThreadEvent>> = events.collect().await;
     assert_eq!(stop_events(events), vec![acp_v2::StopReason::EndTurn]);
+
+    // Resuming by hand does not ask for a tool call either.
+    let _events = thread.update(cx, |thread, cx| thread.resume(cx)).unwrap();
+    cx.run_until_parked();
+    let completion = fake.pending_completions().pop().unwrap();
+    assert_eq!(
+        completion.messages.last().unwrap().string_contents(),
+        "Continue where you left off"
+    );
 }
 
 #[gpui::test]
@@ -5220,6 +5229,7 @@ async fn test_send_retry_finishes_tool_calls_on_error(cx: &mut TestAppContext) {
                 content: vec![AgentMessageContent::Text("Done".into())],
                 tool_results: IndexMap::default(),
                 reasoning_details: None,
+                asked_to_resend_tool_call: false,
             }))
         );
     })
