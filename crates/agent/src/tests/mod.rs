@@ -544,6 +544,73 @@ async fn test_thinking(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_tool_call_inside_thinking_is_requested_again(cx: &mut TestAppContext) {
+    let ThreadTest {
+        model,
+        fake,
+        thread,
+        ..
+    } = setup(cx, TestModel::Fake).await;
+    let think = |text: &str| LanguageModelCompletionEvent::Thinking {
+        text: text.to_string(),
+        signature: None,
+    };
+    let leaked_call = "I will write it.\n<tool_call>\n<function=write_file>";
+
+    let events = thread
+        .update(cx, |thread, cx| {
+            thread.send(ClientUserMessageId::new(), ["Write scores.h"], cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    fake.send_last_event(&model, think(leaked_call));
+    fake.end_last(&model);
+    cx.run_until_parked();
+
+    let completion = fake.pending_completions().pop().unwrap();
+    let last_message = completion.messages.last().unwrap();
+    assert_eq!(last_message.role, Role::User);
+    assert!(
+        last_message
+            .string_contents()
+            .contains("written inside your thinking")
+    );
+
+    fake.send_last_text(&model, "Done");
+    fake.end_last(&model);
+    let events = events.collect().await;
+    assert_eq!(stop_events(events), vec![acp_v2::StopReason::EndTurn]);
+
+    // Only one retry: the second time in a row is an error the user can see.
+    let events = thread
+        .update(cx, |thread, cx| {
+            thread.send(ClientUserMessageId::new(), ["Write scores.h"], cx)
+        })
+        .unwrap();
+    for _ in 0..2 {
+        cx.run_until_parked();
+        fake.send_last_event(&model, think(leaked_call));
+        fake.end_last(&model);
+    }
+    let events: Vec<Result<ThreadEvent>> = events.collect().await;
+    assert!(events.iter().any(|event| event.is_err()));
+    assert_eq!(fake.pending_completions().len(), 0);
+
+    // Markup in the thinking is fine when the model also answered.
+    let events = thread
+        .update(cx, |thread, cx| {
+            thread.send(ClientUserMessageId::new(), ["What is a tool call?"], cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    fake.send_last_event(&model, think(leaked_call));
+    fake.send_last_text(&model, "It looks like this.");
+    fake.end_last(&model);
+    let events = events.collect().await;
+    assert_eq!(stop_events(events), vec![acp_v2::StopReason::EndTurn]);
+}
+
+#[gpui::test]
 async fn test_thinking_allowed_when_model_cannot_disable_thinking(cx: &mut TestAppContext) {
     let ThreadTest {
         model,
