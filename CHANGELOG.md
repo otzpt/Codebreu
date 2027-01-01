@@ -4,7 +4,7 @@ Notable changes to Codebreu, called V-Agent up to 1.2.2. Releases before 1.0.1 a
 [GitHub releases page](https://github.com/otzpt/Codebreu/releases). Work that is
 planned but not done lives in [ROADMAP.md](./ROADMAP.md).
 
-## 1.3.1 (unreleased)
+## 1.3.1 (2027-01-01)
 
 Updated to Zed 1.33.0, from 1.28.1. The main changes that come with it:
 
@@ -20,6 +20,11 @@ Updated to Zed 1.33.0, from 1.28.1. The main changes that come with it:
 - A bookmark picker, a branch mode in the Git Panel, a `title_bar.show` setting,
   and "Open Output in Editor" in the terminal menu.
 
+Also in this release:
+
+- Servers on your own computer (`localhost` or `127.0.0.1`) work without an API
+  key in the OpenAI and Anthropic compatible providers.
+
 ### Changed
 
 - Faster rendering, terminal, project scanning and large search results.
@@ -32,6 +37,12 @@ Updated to Zed 1.33.0, from 1.28.1. The main changes that come with it:
 - The Debian and Ubuntu package now installs the system libraries Codebreu
   needs. On a minimal system the app did not start without them.
 - The empty agent message box said "Message the Codebreu".
+- Some local models write a tool call inside their thinking, where it never
+  runs, and the reply came out empty. Codebreu now asks for the call again once,
+  and shows an error if it happens twice in a row.
+- In Ask mode the model was told to edit files and run commands, which it cannot
+  do there. It now explains the change instead.
+- The title bar and welcome pages show the Codebreu logo in its two colours.
 
 ## 1.3.0 (2026-12-26)
 
