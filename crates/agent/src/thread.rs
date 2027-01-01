@@ -778,6 +778,10 @@ pub struct AgentMessage {
     pub(crate) content: Vec<AgentMessageContent>,
     pub(crate) tool_results: IndexMap<LanguageModelToolUseId, LanguageModelToolResult>,
     pub(crate) reasoning_details: Option<Arc<serde_json::Value>>,
+    /// The model wrote its tool call inside its thinking and was asked to send
+    /// it again. The resume message after this one carries that request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) asked_to_resend_tool_call: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3223,22 +3227,17 @@ impl Thread {
             // mid-turn changes (e.g. the user switches model, toggles tools,
             // or changes profile) take effect between tool-call rounds.
             // If a refusal fallback is active, use that model instead.
-            let (model, provider, request) = this.update(cx, |this, cx| {
+            let (model, provider, request, had_tools) = this.update(cx, |this, cx| {
                 let model = refusal_fallback_model
                     .clone()
                     .or_else(|| this.model().cloned())
                     .ok_or_else(|| anyhow!(NoModelConfiguredError))?;
                 let provider = LanguageModelRegistry::read_global(cx).provider_for_model(&model);
                 this.refresh_turn_tools(cx);
-                let mut request = this.build_completion_request(intent, cx)?;
-                if asked_to_resend_tool_call
-                    && matches!(this.last_message(), Some(Message::Resume))
-                    && let Some(message) = request.messages.last_mut()
-                {
-                    message.content = vec![RESEND_TOOL_CALL_MESSAGE.into()];
-                }
+                let request = this.build_completion_request(intent, cx)?;
+                let had_tools = !request.tools.is_empty();
                 this.current_request_token_usage = TokenUsage::default();
-                anyhow::Ok((model, provider, request))
+                anyhow::Ok((model, provider, request, had_tools))
             })??;
 
             telemetry::event!(
@@ -3514,7 +3513,7 @@ impl Thread {
                         this.last_message(),
                         Some(Message::Agent(message)) if message.wrote_tool_call_in_thinking()
                     );
-                    wrote_tool_call_in_thinking && !this.end_turn_at_next_boundary()
+                    had_tools && wrote_tool_call_in_thinking && !this.end_turn_at_next_boundary()
                 })?;
                 if !should_resend {
                     return Ok(());
@@ -3529,6 +3528,12 @@ impl Thread {
                 attempt = 0;
                 intent = CompletionIntent::UserPrompt;
                 this.update(cx, |this, _| {
+                    if let Some(Message::Agent(reply)) = this.last_message() {
+                        let mut reply = reply.clone();
+                        reply.asked_to_resend_tool_call = true;
+                        this.messages.pop();
+                        this.messages.push(Arc::new(Message::Agent(reply)));
+                    }
                     this.messages.push(Arc::new(Message::Resume));
                 })?;
             } else {
@@ -4973,8 +4978,9 @@ impl Thread {
         }
 
         // Even with usage (reported before the stream failed), a trailing prompt has no reply yet, so keep it out of the summary.
+        // The same goes for a trailing resume, which can carry the request to resend a tool call.
         let insertion_ix = match self.messages.last().map(|message| &**message) {
-            Some(Message::User(_)) => self.messages.len().saturating_sub(1),
+            Some(Message::User(_) | Message::Resume) => self.messages.len().saturating_sub(1),
             _ => self.messages.len(),
         };
         if insertion_ix == 0 {
@@ -5485,8 +5491,8 @@ fn extend_request_history_until(
 ) {
     let end_ix = end_ix.min(messages.len());
     let Some(compaction_ix) = latest_compaction_message_ix_before(messages, end_ix) else {
-        for message in &messages[..end_ix] {
-            request_messages.extend(message.to_request());
+        for ix in 0..end_ix {
+            request_messages.extend(history_message_to_request(messages, ix));
         }
         return;
     };
@@ -5501,9 +5507,32 @@ fn extend_request_history_until(
         ));
     }
 
-    for message in &messages[compaction_ix..end_ix] {
-        request_messages.extend(message.to_request());
+    for ix in compaction_ix..end_ix {
+        request_messages.extend(history_message_to_request(messages, ix));
     }
+}
+
+/// A resume message asks for a lost tool call again when the reply before it is
+/// marked for that. This is read from the history, so that every later request
+/// repeats what the model was told.
+fn history_message_to_request(
+    messages: &[Arc<Message>],
+    ix: usize,
+) -> Vec<LanguageModelRequestMessage> {
+    let mut request_messages = messages[ix].to_request();
+    if matches!(&*messages[ix], Message::Resume)
+        && let Some(Message::Agent(reply)) = messages[..ix]
+            .iter()
+            .rev()
+            .map(|message| &**message)
+            .find(|message| !matches!(message, Message::Compaction(_)))
+        && reply.asked_to_resend_tool_call
+    {
+        for message in &mut request_messages {
+            message.content = vec![RESEND_TOOL_CALL_MESSAGE.into()];
+        }
+    }
+    request_messages
 }
 
 fn latest_compaction_message_ix_before(messages: &[Arc<Message>], end_ix: usize) -> Option<usize> {
@@ -10238,6 +10267,7 @@ mod tests {
                     ],
                     tool_results,
                     reasoning_details: None,
+                    asked_to_resend_tool_call: false,
                 })));
 
                 thread.replay(cx)

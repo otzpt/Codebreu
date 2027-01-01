@@ -332,6 +332,7 @@ impl DbThread {
                         content,
                         tool_results,
                         reasoning_details: None,
+                        asked_to_resend_tool_call: false,
                     })
                 }
                 language_model::Role::System => {

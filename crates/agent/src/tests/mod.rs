@@ -556,6 +556,7 @@ async fn test_tool_call_inside_thinking_is_requested_again(cx: &mut TestAppConte
         signature: None,
     };
     let leaked_call = "I will write it.\n<tool_call>\n<function=write_file>";
+    thread.update(cx, |thread, _| thread.add_tool(EchoTool));
 
     let events = thread
         .update(cx, |thread, cx| {
@@ -587,6 +588,19 @@ async fn test_tool_call_inside_thinking_is_requested_again(cx: &mut TestAppConte
             thread.send(ClientUserMessageId::new(), ["Write scores.h"], cx)
         })
         .unwrap();
+    cx.run_until_parked();
+
+    // Later requests repeat what the model was told.
+    let texts = |request: &LanguageModelRequest| {
+        request
+            .messages
+            .iter()
+            .map(|message| message.string_contents())
+            .collect::<Vec<_>>()
+    };
+    let later_request = fake.pending_completions().pop().unwrap();
+    assert!(texts(&later_request).starts_with(&texts(&completion)));
+
     for _ in 0..2 {
         cx.run_until_parked();
         fake.send_last_event(&model, think(leaked_call));
@@ -608,6 +622,103 @@ async fn test_tool_call_inside_thinking_is_requested_again(cx: &mut TestAppConte
     fake.end_last(&model);
     let events = events.collect().await;
     assert_eq!(stop_events(events), vec![acp_v2::StopReason::EndTurn]);
+}
+
+#[gpui::test]
+async fn test_resend_request_survives_compaction(cx: &mut TestAppContext) {
+    let ThreadTest {
+        model,
+        fake,
+        thread,
+        ..
+    } = setup(cx, TestModel::Fake).await;
+    thread.update(cx, |thread, _| thread.add_tool(EchoTool));
+
+    let _events = thread
+        .update(cx, |thread, cx| {
+            thread.send(ClientUserMessageId::new(), ["Write scores.h"], cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    fake.send_last_event(
+        &model,
+        LanguageModelCompletionEvent::UsageUpdate(TokenUsage {
+            input_tokens: 950_000,
+            ..Default::default()
+        }),
+    );
+    fake.send_last_event(
+        &model,
+        LanguageModelCompletionEvent::Thinking {
+            text: "I will write it.\n<tool_call>\n<function=write_file>".to_string(),
+            signature: None,
+        },
+    );
+    fake.end_last(&model);
+    cx.run_until_parked();
+
+    let compaction = fake.pending_completions().pop().unwrap();
+    assert_eq!(
+        compaction.intent,
+        Some(CompletionIntent::ThreadContextSummarization)
+    );
+    fake.send_last_text(&model, "The user wants scores.h");
+    fake.end_last(&model);
+    cx.run_until_parked();
+
+    let completion = fake.pending_completions().pop().unwrap();
+    let last_message = completion.messages.last().unwrap();
+    assert!(
+        last_message
+            .string_contents()
+            .contains("written inside your thinking")
+    );
+}
+
+#[gpui::test]
+async fn test_tool_call_inside_thinking_without_tools_ends_turn(cx: &mut TestAppContext) {
+    let ThreadTest {
+        model,
+        fake,
+        thread,
+        ..
+    } = setup(cx, TestModel::Fake).await;
+    thread.update(cx, |thread, cx| {
+        thread.add_tool(EchoTool);
+        thread.set_profile(AgentProfileId("minimal".into()), cx);
+    });
+    let events = thread
+        .update(cx, |thread, cx| {
+            thread.send(ClientUserMessageId::new(), ["Write scores.h"], cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let completion = fake.pending_completions().pop().unwrap();
+    assert!(
+        completion.tools.is_empty(),
+        "minimal profile should send no tools"
+    );
+    fake.send_last_event(
+        &model,
+        LanguageModelCompletionEvent::Thinking {
+            text: "I will write it.\n<tool_call>\n<function=write_file>".to_string(),
+            signature: None,
+        },
+    );
+    fake.end_last(&model);
+    cx.run_until_parked();
+    assert_eq!(fake.pending_completions().len(), 0);
+    let events: Vec<Result<ThreadEvent>> = events.collect().await;
+    assert_eq!(stop_events(events), vec![acp_v2::StopReason::EndTurn]);
+
+    // Resuming by hand does not ask for a tool call either.
+    let _events = thread.update(cx, |thread, cx| thread.resume(cx)).unwrap();
+    cx.run_until_parked();
+    let completion = fake.pending_completions().pop().unwrap();
+    assert_eq!(
+        completion.messages.last().unwrap().string_contents(),
+        "Continue where you left off"
+    );
 }
 
 #[gpui::test]
@@ -5118,6 +5229,7 @@ async fn test_send_retry_finishes_tool_calls_on_error(cx: &mut TestAppContext) {
                 content: vec![AgentMessageContent::Text("Done".into())],
                 tool_results: IndexMap::default(),
                 reasoning_details: None,
+                asked_to_resend_tool_call: false,
             }))
         );
     })

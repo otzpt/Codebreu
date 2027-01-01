@@ -278,18 +278,24 @@ impl AnthropicCompatibleLanguageModelProvider {
     > {
         let http_client = self.http_client.clone();
         let provider_name = self.name.clone();
-
-        let (api_key, api_url, extra_headers) = self.state.read_with(cx, |state, _cx| {
-            (
-                state.api_key(),
-                state.settings.api_url.clone(),
-                state.settings.custom_headers.clone(),
-            )
+        let beta_headers = config.beta_headers();
+        let state = self.state.clone();
+        let load_api_key = cx.spawn(async move |cx| {
+            let load_api_key = state.update(cx, |state, cx| state.load_api_key(cx));
+            load_api_key
+                .await
+                .map_err(|error| LanguageModelCompletionError::Other(error.into()))?;
+            Ok::<_, LanguageModelCompletionError>(state.read_with(&*cx, |state, _cx| {
+                (
+                    state.api_key(),
+                    state.settings.api_url.clone(),
+                    state.settings.custom_headers.clone(),
+                )
+            }))
         });
 
-        let beta_headers = config.beta_headers();
-
         async move {
+            let (api_key, api_url, extra_headers) = load_api_key.await?;
             let Some(api_key) = api_key else {
                 return Err(LanguageModelCompletionError::NoApiKey {
                     provider: provider_name,

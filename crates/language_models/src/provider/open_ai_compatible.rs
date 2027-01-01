@@ -147,16 +147,23 @@ impl OpenAiCompatibleLanguageModelProvider {
     > {
         let http_client = self.http_client.clone();
 
-        let (api_key, api_url, extra_headers) = self.state.read_with(cx, |state, _cx| {
-            (
-                state.api_key(),
-                state.settings.api_url.clone(),
-                state.settings.custom_headers.clone(),
-            )
-        });
-
         let provider = self.name.clone();
+        let state = self.state.clone();
+        let load_api_key = cx.spawn(async move |cx| {
+            let load_api_key = state.update(cx, |state, cx| state.load_api_key(cx));
+            load_api_key
+                .await
+                .map_err(|error| LanguageModelCompletionError::Other(error.into()))?;
+            Ok::<_, LanguageModelCompletionError>(state.read_with(&*cx, |state, _cx| {
+                (
+                    state.api_key(),
+                    state.settings.api_url.clone(),
+                    state.settings.custom_headers.clone(),
+                )
+            }))
+        });
         let future = request_limiter.stream(async move {
+            let (api_key, api_url, extra_headers) = load_api_key.await?;
             let Some(api_key) = api_key else {
                 return Err(LanguageModelCompletionError::NoApiKey { provider });
             };
@@ -191,16 +198,23 @@ impl OpenAiCompatibleLanguageModelProvider {
     > {
         let http_client = self.http_client.clone();
 
-        let (api_key, api_url, extra_headers) = self.state.read_with(cx, |state, _cx| {
-            (
-                state.api_key(),
-                state.settings.api_url.clone(),
-                state.settings.custom_headers.clone(),
-            )
-        });
-
         let provider = self.name.clone();
+        let state = self.state.clone();
+        let load_api_key = cx.spawn(async move |cx| {
+            let load_api_key = state.update(cx, |state, cx| state.load_api_key(cx));
+            load_api_key
+                .await
+                .map_err(|error| LanguageModelCompletionError::Other(error.into()))?;
+            Ok::<_, LanguageModelCompletionError>(state.read_with(&*cx, |state, _cx| {
+                (
+                    state.api_key(),
+                    state.settings.api_url.clone(),
+                    state.settings.custom_headers.clone(),
+                )
+            }))
+        });
         let future = request_limiter.stream(async move {
+            let (api_key, api_url, extra_headers) = load_api_key.await?;
             let Some(api_key) = api_key else {
                 return Err(LanguageModelCompletionError::NoApiKey { provider });
             };
@@ -440,7 +454,13 @@ fn disable_response_thinking_for_none_effort(
 mod tests {
     use super::*;
 
+    use credentials_provider::test_support::FakeCredentialsProvider;
+    use gpui::TestAppContext;
+    use http_client::{AsyncBody, FakeHttpClient, Response};
+    use language_model::{LanguageModelRequestMessage, MessageContent, Role};
+    use parking_lot::Mutex;
     use serde_json::json;
+    use settings::SettingsStore;
 
     fn available_model(reasoning_effort: Option<open_ai::ReasoningEffort>) -> AvailableModel {
         AvailableModel {
@@ -697,5 +717,89 @@ mod tests {
         disable_response_thinking_for_none_effort(&mut request, &model);
         assert!(!request.thinking_allowed);
         assert_eq!(request.thinking_effort, None);
+    }
+
+    #[gpui::test]
+    async fn request_waits_for_loading_key_and_sends_it(cx: &mut TestAppContext) {
+        let url = "http://127.0.0.1:1234/v1";
+        let credentials = Arc::new(FakeCredentialsProvider::default());
+        credentials
+            .state
+            .lock()
+            .keys
+            .insert(url.to_string(), b"stored-key".to_vec());
+        let release_read = credentials.defer_read(url);
+
+        let authorization = Arc::new(Mutex::new(None));
+        let http_client = FakeHttpClient::create({
+            let authorization = authorization.clone();
+            move |request| {
+                let authorization = authorization.clone();
+                async move {
+                    *authorization.lock() = request
+                        .headers()
+                        .get("Authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_string);
+                    Ok(Response::builder()
+                        .status(200)
+                        .body(AsyncBody::from("data: [DONE]\n\n"))?)
+                }
+            }
+        });
+        let provider = cx.update(|cx| {
+            let mut settings_store = SettingsStore::test(cx);
+            settings_store
+                .set_user_settings(
+                    r#"{"language_models":{"openai_compatible":{"test-provider":{
+                        "api_url":"http://127.0.0.1:1234/v1",
+                        "available_models":[{"name":"test-model","max_tokens":4096}]
+                    }}}}"#,
+                    cx,
+                )
+                .expect("provider settings");
+            cx.set_global(settings_store);
+            OpenAiCompatibleLanguageModelProvider::new(
+                Arc::from("test-provider"),
+                http_client,
+                credentials.clone(),
+                cx,
+            )
+        });
+        let model = cx.update(|cx| {
+            provider
+                .provided_models(cx)
+                .into_iter()
+                .find(|model| model.id.0.as_ref() == "test-model")
+                .expect("configured model")
+        });
+        let request = LanguageModelRequest {
+            messages: vec![LanguageModelRequestMessage {
+                role: Role::User,
+                content: vec![MessageContent::Text("Hello".into())],
+                cache: false,
+                reasoning_details: None,
+            }],
+            ..Default::default()
+        };
+
+        let async_cx = cx.to_async();
+        let mut stream = provider.stream_completion(&model, request, &async_cx);
+        assert!(
+            futures::poll!(&mut stream).is_pending(),
+            "request must wait for the key load"
+        );
+        cx.run_until_parked();
+        credentials.assert_reads(&[url]);
+        assert!(
+            authorization.lock().is_none(),
+            "no request should be sent before the key finishes loading"
+        );
+
+        release_read.send(()).expect("key read remains live");
+        cx.run_until_parked();
+        let stream = stream.await.expect("completion with stored key");
+        drop(stream);
+        assert_eq!(authorization.lock().as_deref(), Some("Bearer stored-key"));
     }
 }
