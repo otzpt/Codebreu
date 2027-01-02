@@ -27,6 +27,7 @@ Codebreu includes these built-in profiles:
 - Commands always run in the [sandbox](./sandboxing.md). Write access you allowed earlier does not count in this profile, and the model cannot ask for more. Commands still follow your [Tool Permissions](./tool-permissions.md), so Codebreu asks before running them by default.
 - Without the sandbox, for example in a remote project or with `allow_unsandboxed`, the model gets no terminal and has to say that the answer is not tested.
 - Commands can read any file you can read, like in the other profiles.
+- If you switch to `Check` during a reply, a file edit or command that is already running finishes under the earlier profile. Stop the reply first if you do not want that.
 
 To limit your own profile the same way, set `"sketch_only": true` in it, or fork `Check`. Tools that cannot be limited, including MCP tools, are then left out.
 

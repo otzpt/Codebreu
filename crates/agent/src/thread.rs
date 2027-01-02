@@ -4146,7 +4146,8 @@ impl Thread {
                 .values()
                 .any(|enabled| Arc::ptr_eq(enabled, &tool))
         {
-            // The same goes for a switch to a `sketch_only` profile during a reply.
+            // The same goes for a switch to a `sketch_only` profile during a reply. A call
+            // that is already running finishes under the profile it was started with.
             Some("this tool is not available in the current mode")
         } else {
             None
