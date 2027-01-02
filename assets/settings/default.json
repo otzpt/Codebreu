@@ -1386,6 +1386,22 @@
           "write_file": true,
         },
       },
+      "check": {
+        "name": "Check",
+        "enable_all_context_servers": false,
+        // Can only write inside `.sketch/` in the project root.
+        "sketch_only": true,
+        "tools": {
+          "diagnostics": true,
+          "edit_file": true,
+          "find_path": true,
+          "grep": true,
+          "list_directory": true,
+          "read_file": true,
+          "terminal": true,
+          "write_file": true,
+        },
+      },
       "minimal": {
         "name": "Minimal",
         "enable_all_context_servers": false,

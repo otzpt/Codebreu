@@ -11,11 +11,24 @@ Profiles do not decide whether a tool call is allowed automatically. Use [Tool P
 
 ## Built-in Profiles {#built-in-profiles}
 
-Codebreu includes three built-in profiles:
+Codebreu includes these built-in profiles:
 
 - `Write`: enables tools for reading, editing, and running commands.
 - `Ask`: focuses on read-only codebase questions.
+- `Lean`: reads, edits and runs commands with a small set of tools, which helps local models.
+- `Check`: answers questions and tests the answer first. See [Check](#check).
 - `Minimal`: uses no project tools.
+
+### Check {#check}
+
+`Check` lets the model write and run small tests before it answers, without being able to change your project. It can read the project, but only write inside `.sketch/` in the project root.
+
+- `.sketch/` is created when it is first needed. It contains a `.gitignore` that hides the folder from Git, so your own `.gitignore` is not changed. You can delete the folder at any time.
+- Commands always run in the [sandbox](./sandboxing.md). Write access you allowed earlier does not count in this profile, and the model cannot ask for more. Commands still follow your [Tool Permissions](./tool-permissions.md), so Codebreu asks before running them by default.
+- Without the sandbox, for example in a remote project or with `allow_unsandboxed`, the model gets no terminal and has to say that the answer is not tested.
+- Commands can read any file you can read, like in the other profiles.
+
+To limit your own profile the same way, set `"sketch_only": true` in it, or fork `Check`. Tools that cannot be limited, including MCP tools, are then left out.
 
 ## Switch Profiles {#switch-profiles}
 

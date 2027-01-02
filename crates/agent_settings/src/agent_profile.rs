@@ -24,9 +24,12 @@ pub mod builtin_profiles {
     /// Write, most of the difference being tool definitions.
     pub const LEAN: &str = "lean";
     pub const MINIMAL: &str = "minimal";
+    /// Answers questions and tests the answer first. Same tools as Lean, but it
+    /// can only write inside `.sketch/`.
+    pub const CHECK: &str = "check";
 
     pub fn is_builtin(profile_id: &AgentProfileId) -> bool {
-        matches!(profile_id.as_str(), WRITE | ASK | LEAN | MINIMAL)
+        matches!(profile_id.as_str(), WRITE | ASK | LEAN | MINIMAL | CHECK)
     }
 
     /// Built-in profiles that carry tools and so fall back to Minimal in a
@@ -34,7 +37,7 @@ pub mod builtin_profiles {
     /// listed here, or it keeps its tools, including `terminal`, in folders
     /// the user has not trusted.
     pub fn downgrades_in_restricted_workspace(profile_id: &AgentProfileId) -> bool {
-        matches!(profile_id.as_str(), WRITE | ASK | LEAN)
+        matches!(profile_id.as_str(), WRITE | ASK | LEAN | CHECK)
     }
 }
 
@@ -83,6 +86,10 @@ impl AgentProfile {
         let default_model = base_profile
             .as_ref()
             .and_then(|profile| profile.default_model.clone());
+        // A copy of a limited profile must not silently lose the limit.
+        let sketch_only = base_profile
+            .as_ref()
+            .is_some_and(|profile| profile.sketch_only);
 
         let profile_settings = AgentProfileSettings {
             name: name.into(),
@@ -90,6 +97,7 @@ impl AgentProfile {
             enable_all_context_servers,
             context_servers,
             default_model,
+            sketch_only,
         };
 
         update_settings_file(fs, cx, {
@@ -122,6 +130,8 @@ pub struct AgentProfileSettings {
     pub context_servers: IndexMap<Arc<str>, ContextServerPreset>,
     /// Default language model to apply when this profile becomes active.
     pub default_model: Option<LanguageModelSelection>,
+    /// Whether this profile can only write inside `.sketch/`.
+    pub sketch_only: bool,
 }
 
 impl AgentProfileSettings {
@@ -196,6 +206,7 @@ impl AgentProfileSettings {
                     })
                     .collect(),
                 default_model: self.default_model.clone(),
+                sketch_only: self.sketch_only.then_some(true),
             },
         );
 
@@ -211,6 +222,7 @@ impl From<AgentProfileContent> for AgentProfileSettings {
             enable_all_context_servers,
             context_servers,
             default_model,
+            sketch_only,
         } = content;
 
         Self {
@@ -222,6 +234,7 @@ impl From<AgentProfileContent> for AgentProfileSettings {
                 .map(|(server_id, preset)| (server_id, preset.into()))
                 .collect(),
             default_model,
+            sketch_only: sketch_only.unwrap_or_default(),
         }
     }
 }
@@ -248,7 +261,7 @@ mod tests {
         use builtin_profiles::*;
         // Lean carries `terminal`, `edit_file` and `write_file`. If it were
         // missing here it would keep them in folders the user has not trusted.
-        for id in [WRITE, ASK, LEAN] {
+        for id in [WRITE, ASK, LEAN, CHECK] {
             let id = AgentProfileId(id.into());
             assert!(is_builtin(&id));
             assert!(downgrades_in_restricted_workspace(&id), "{id:?}");
@@ -273,6 +286,7 @@ mod tests {
             enable_all_context_servers,
             context_servers,
             default_model: None,
+            sketch_only: false,
         }
     }
 

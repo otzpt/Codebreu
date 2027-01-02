@@ -1440,6 +1440,57 @@ mod tests {
         assert_eq!(on_disk, "on disk content plus user edit");
     }
 
+    #[gpui::test]
+    async fn test_sketch_only_writes_only_inside_sketch(cx: &mut TestAppContext) {
+        let (write_tool, _project, _action_log, fs, _thread) =
+            setup_test(cx, json!({ "src": { "main.c": "original" } })).await;
+        let write = |path: &str, cx: &mut TestAppContext| {
+            let (event_stream, _) = ToolCallEventStream::test();
+            cx.update(|cx| {
+                write_tool.clone().run(
+                    ToolInput::resolved(WriteFileToolInput {
+                        path: path.into(),
+                        content: "new".into(),
+                    }),
+                    event_stream.with_sketch_only(true),
+                    cx,
+                )
+            })
+        };
+
+        for path in [
+            "root/src/main.c",
+            "root/new.c",
+            "root/.sketch/../src/main.c",
+            "root/.sketch/../new.c",
+            ".sketch/../new.c",
+            "/etc/new.c",
+        ] {
+            let result = write(path, cx).await;
+            assert!(result.is_err(), "{path} was written");
+        }
+        assert_eq!(
+            fs.load(path!("/root/src/main.c").as_ref()).await.unwrap(),
+            "original"
+        );
+        assert!(!fs.is_file(path!("/root/new.c").as_ref()).await);
+
+        for path in ["root/.sketch/a.c", ".sketch/b.c"] {
+            let result = write(path, cx).await;
+            assert!(result.is_ok(), "{path}: {:?}", result.err());
+        }
+        assert_eq!(
+            fs.load(path!("/root/.sketch/a.c").as_ref()).await.unwrap(),
+            "new"
+        );
+        assert_eq!(
+            fs.load(path!("/root/.sketch/.gitignore").as_ref())
+                .await
+                .unwrap(),
+            "*\n"
+        );
+    }
+
     async fn setup_test_with_fs(
         cx: &mut TestAppContext,
         fs: Arc<project::FakeFs>,

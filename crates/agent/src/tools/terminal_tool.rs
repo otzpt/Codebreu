@@ -20,6 +20,7 @@ use crate::sandboxing::{
     NetworkRequest, sandbox_git_dirs, sandbox_worktree_writable_paths,
     sandboxing_enabled_for_project,
 };
+use crate::sketch::{SKETCH_FOLDER, prepare_sketch_folder};
 use crate::{AgentTool, ThreadEnvironment, ToolCallEventStream, ToolInput};
 
 /// Executes a shell one-liner and returns the combined output.
@@ -373,6 +374,29 @@ async fn run_terminal_tool(
 ) -> Result<String, String> {
     let selection = input.selection;
     let sandbox_input = input.sandbox.clone().unwrap_or_default();
+    let sketch_only = event_stream.sketch_only();
+    if sketch_only {
+        // Refuse before asking the user to approve something that cannot run.
+        let sandboxed = input.sandbox.is_some()
+            && cx.update(|cx| sandboxing_enabled_for_project(project.read(cx), cx));
+        if !sandboxed {
+            return Err(
+                "This mode only runs commands in the sandbox, which is turned off or not \
+                 available for this project. Tell the user that the answer is not tested."
+                    .to_string(),
+            );
+        }
+        if sandbox_input.unsandboxed == Some(true)
+            || sandbox_input.allow_fs_write_all == Some(true)
+            || !sandbox_input.fs_write_paths.is_empty()
+        {
+            return Err(format!(
+                "Commands in this mode can only write inside `{SKETCH_FOLDER}/` in the project \
+                 root, and more access cannot be granted. Remove `unsandboxed`, \
+                 `allow_fs_write_all` and `fs_write_paths`, and write there instead."
+            ));
+        }
+    }
 
     let (working_dir, authorize, sandboxing, is_local_project) = cx.update(|cx| {
         let working_dir = working_dir(&input.cd, &project, cx).map_err(|err| err.to_string())?;
@@ -409,6 +433,7 @@ async fn run_terminal_tool(
     let floor = event_stream
         .effective_sandbox_request(&crate::sandboxing::SandboxRequest::default(), &persistent);
     let unsandboxed_floor = sandboxing
+        && !sketch_only
         && (event_stream.unsandboxed_granted_for_thread()
             || event_stream.sandbox_fallback_granted_for_thread());
     let fs_unrestricted_floor = sandboxing && floor.allow_fs_write_all;
@@ -601,19 +626,38 @@ async fn run_terminal_tool(
             sandbox_not_applied = Some(acp_thread::SandboxNotAppliedReason::DisabledForThisThread);
             None
         } else {
-            let effective = event_stream.effective_sandbox_request(&request, &persistent);
+            let mut effective = event_stream.effective_sandbox_request(&request, &persistent);
             if !can_restrict_to_hosts && matches!(effective.network, NetworkRequest::Hosts(_)) {
                 return Err(
                     "This platform or project has a saved host-specific network grant, but cannot enforce host-specific sandboxed network access. Request `allow_all_hosts: true` if the command needs network access."
                         .to_string(),
                 );
             }
-            let (writable_paths, protected_paths) = cx.update(|cx| {
+            let (mut writable_paths, protected_paths) = cx.update(|cx| {
                 (
                     sandbox_worktree_writable_paths(project.read(cx), cx),
                     sandbox_git_dirs(project.read(cx), cx),
                 )
             });
+            if sketch_only {
+                // Write access granted earlier, in this thread or in the settings, does
+                // not count here.
+                effective.write_paths.clear();
+                effective.allow_fs_write_all = false;
+                let worktree = cx
+                    .update(|cx| {
+                        let (worktree, _) = project
+                            .read(cx)
+                            .find_worktree(working_dir.as_deref()?, cx)?;
+                        Some(worktree)
+                    })
+                    .ok_or("This mode needs an open project folder to run commands.")?;
+                writable_paths = vec![
+                    prepare_sketch_folder(&project, &worktree, cx)
+                        .await
+                        .map_err(|error| format!("Cannot use `{SKETCH_FOLDER}/`: {error:#}"))?,
+                ];
+            }
             let wrap = acp_thread::SandboxWrap {
                 writable_paths,
                 extra_write_paths: effective.write_paths,
@@ -651,6 +695,13 @@ async fn run_terminal_tool(
                     log::warn!(
                         "Failed to create a sandbox for an agent terminal command: {error:?}"
                     );
+                    if sketch_only {
+                        return Err(format!(
+                            "This mode only runs commands in the sandbox, which could not be \
+                             created: {}. Tell the user that the answer is not tested.",
+                            error.user_facing_message()
+                        ));
+                    }
 
                     let decision = cx
                         .update(|cx| {
@@ -3525,6 +3576,104 @@ mod tests {
         let grants = std::rc::Rc::new(std::cell::RefCell::new(grants));
         let (event_stream, receiver) = crate::ToolCallEventStream::test_with_grants(grants);
         (tool, event_stream, receiver, environment)
+    }
+
+    #[gpui::test]
+    async fn test_sketch_only_refuses_more_access(cx: &mut gpui::TestAppContext) {
+        let (tool, event_stream, _receiver, environment) = floor_test_tool(
+            cx,
+            agent_settings::SandboxPermissions::default(),
+            crate::sandboxing::ThreadSandboxGrants::default(),
+        )
+        .await;
+        let event_stream = event_stream.with_sketch_only(true);
+
+        for access in [
+            serde_json::json!({ "unsandboxed": true }),
+            serde_json::json!({ "allow_fs_write_all": true }),
+            serde_json::json!({ "fs_write_paths": ["src"] }),
+        ] {
+            let mut input = access.clone();
+            input["command"] = "echo hi".into();
+            input["cd"] = "root".into();
+            input["reason"] = "because".into();
+            let input: SandboxedTerminalToolInput = serde_json::from_value(input).unwrap();
+            let task = cx.update(|cx| {
+                tool.clone()
+                    .run(crate::ToolInput::resolved(input), event_stream.clone(), cx)
+            });
+            let error = task.await.expect_err("more access must be refused");
+            assert!(error.contains(".sketch/"), "{access}: {error}");
+        }
+
+        // Without the sandbox nothing would limit the command.
+        cx.update(|cx| {
+            let mut settings = agent_settings::AgentSettings::get_global(cx).clone();
+            settings.sandbox_permissions.allow_unsandboxed = true;
+            agent_settings::AgentSettings::override_global(settings, cx);
+        });
+        let input: SandboxedTerminalToolInput =
+            serde_json::from_value(serde_json::json!({ "command": "echo hi", "cd": "root" }))
+                .unwrap();
+        let task = cx.update(|cx| tool.run(crate::ToolInput::resolved(input), event_stream, cx));
+        let error = task
+            .await
+            .expect_err("unsandboxed commands must be refused");
+        assert!(
+            error.contains("only runs commands in the sandbox"),
+            "{error}"
+        );
+        assert_eq!(environment.terminal_creation_count(), 0);
+    }
+
+    /// Needs a working `bwrap`, because the tool checks that the sandbox can be created.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    async fn test_sketch_only_ignores_earlier_write_grants(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let mut grants = crate::sandboxing::ThreadSandboxGrants::default();
+        grants.record(&crate::sandboxing::SandboxRequest {
+            unsandboxed: true,
+            allow_fs_write_all: true,
+            write_paths: vec![settings::GrantedWritePath::resolved(
+                "/var".into(),
+                "/var".into(),
+            )],
+            ..Default::default()
+        });
+        let persistent = agent_settings::SandboxPermissions {
+            allow_fs_write_all: true,
+            ..Default::default()
+        };
+        let (_, event_stream, _receiver, environment) =
+            floor_test_tool(cx, persistent, grants).await;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let fs = fs::RealFs::new(None, cx.executor());
+        let project = project::Project::test(fs, [root.as_path()], cx).await;
+        #[allow(clippy::arc_with_non_send_sync)]
+        let tool = std::sync::Arc::new(SandboxedTerminalTool::new(project, environment.clone()));
+
+        let input: SandboxedTerminalToolInput =
+            serde_json::from_value(serde_json::json!({ "command": "echo hi", "cd": "project" }))
+                .unwrap();
+        let event_stream = event_stream.with_sketch_only(true);
+        let task = cx.update(|cx| tool.run(crate::ToolInput::resolved(input), event_stream, cx));
+        task.await.expect("command should run");
+
+        let wraps = environment.sandbox_wraps();
+        let [Some(wrap)] = wraps.as_slice() else {
+            panic!("expected one sandboxed command, got {wraps:?}");
+        };
+        assert_eq!(wrap.writable_paths, [root.join(".sketch")]);
+        assert!(wrap.extra_write_paths.is_empty());
+        assert!(!wrap.allow_fs_write);
+        assert_eq!(
+            std::fs::read_to_string(root.join(".sketch/.gitignore")).unwrap(),
+            "*\n"
+        );
     }
 
     /// A standing "run unsandboxed for this thread" grant makes an ordinary

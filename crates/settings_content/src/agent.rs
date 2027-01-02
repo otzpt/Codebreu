@@ -636,6 +636,12 @@ pub struct AgentProfileContent {
     pub context_servers: IndexMap<Arc<str>, ContextServerPresetContent>,
     /// The default language model selected when using this profile.
     pub default_model: Option<LanguageModelSelection>,
+    /// Whether this profile can only write inside `.sketch/` in the project root.
+    /// Terminal commands then only run in the sandbox, and tools that cannot be
+    /// limited this way, including MCP tools, are left out.
+    ///
+    /// Default: false
+    pub sketch_only: Option<bool>,
 }
 
 #[with_fallible_options]

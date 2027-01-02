@@ -53,6 +53,8 @@ pub struct SystemPromptTemplate<'a> {
     /// request to relax them. Otherwise the prompt omits the sandbox
     /// section entirely.
     pub sandboxing: bool,
+    /// Whether the profile may only write inside `.sketch/`.
+    pub sketch_only: bool,
     /// Whether the host is Linux. The writable-temp story differs by
     /// platform (Linux exposes an ephemeral `tmpfs` over `/tmp`; other
     /// platforms provide a persistent per-thread `$TMPDIR`), so the sandbox
@@ -108,6 +110,7 @@ mod tests {
             date: "2026-01-01".to_string(),
             user_agents_md: None,
             sandboxing: false,
+            sketch_only: false,
             is_linux: false,
             is_windows: false,
             shell: "bash".to_string(),
@@ -121,6 +124,10 @@ mod tests {
     }
 
     fn render_with_tools(tools: &[&'static str]) -> String {
+        render(tools, false)
+    }
+
+    fn render(tools: &[&'static str], sketch_only: bool) -> String {
         let project = prompt_store::ProjectContext::default();
         SystemPromptTemplate {
             project: &project,
@@ -129,12 +136,29 @@ mod tests {
             date: "2026-01-01".to_string(),
             user_agents_md: None,
             sandboxing: true,
+            sketch_only,
             is_linux: true,
             is_windows: false,
             shell: "bash".to_string(),
         }
         .render(&Templates::new())
         .unwrap()
+    }
+
+    #[test]
+    fn test_system_prompt_describes_the_sketch_folder() {
+        let tools = ["read_file", "edit_file", "write_file", "terminal"];
+        let check = render(&tools, true);
+        assert!(check.contains("You can only write inside `.sketch/`"));
+        assert!(check.contains("Test before you answer"));
+        for refused in ["`fs_write_paths", "`allow_fs_write_all", "`unsandboxed"] {
+            assert!(!check.contains(refused), "prompt offers {refused}");
+        }
+
+        let no_terminal = render(&tools[..3], true);
+        assert!(no_terminal.contains("Say that the answer is \"not tested\""));
+        assert!(!no_terminal.contains("Test before you answer"));
+        assert!(!render(&tools, false).contains(".sketch"));
     }
 
     #[test]
@@ -207,6 +231,7 @@ mod tests {
             date: "2026-01-01".to_string(),
             user_agents_md: Some("always be concise".into()),
             sandboxing: false,
+            sketch_only: false,
             is_linux: false,
             is_windows: false,
             shell: "bash".to_string(),
@@ -237,6 +262,7 @@ mod tests {
             date: "2026-01-01".to_string(),
             user_agents_md: None,
             sandboxing: false,
+            sketch_only: false,
             is_linux: false,
             is_windows: false,
             shell: "bash".to_string(),
@@ -271,6 +297,7 @@ mod tests {
             date: "2026-01-01".to_string(),
             user_agents_md: None,
             sandboxing: true,
+            sketch_only: false,
             is_linux: false,
             is_windows: false,
             shell: "bash".to_string(),
@@ -315,6 +342,7 @@ mod tests {
             date: "2026-01-01".to_string(),
             user_agents_md: None,
             sandboxing: true,
+            sketch_only: false,
             is_linux: true,
             is_windows: false,
             shell: "bash".to_string(),
@@ -349,6 +377,7 @@ mod tests {
             date: "2026-01-01".to_string(),
             user_agents_md: None,
             sandboxing: true,
+            sketch_only: false,
             is_linux: false,
             is_windows: true,
             shell: "powershell".to_string(),
@@ -379,6 +408,7 @@ mod tests {
             date: "2026-01-01".to_string(),
             user_agents_md: None,
             sandboxing: true,
+            sketch_only: false,
             is_linux: false,
             is_windows: false,
             shell: "bash".to_string(),
@@ -402,6 +432,7 @@ mod tests {
             date: "2026-01-01".to_string(),
             user_agents_md: None,
             sandboxing: true,
+            sketch_only: false,
             is_linux: false,
             is_windows: false,
             shell: "bash".to_string(),
@@ -423,6 +454,7 @@ mod tests {
             date: "2026-01-01".to_string(),
             user_agents_md: None,
             sandboxing: false,
+            sketch_only: false,
             is_linux: false,
             is_windows: false,
             shell: "bash".to_string(),
@@ -442,6 +474,7 @@ mod tests {
             date: "2026-01-01".to_string(),
             user_agents_md: None,
             sandboxing: false,
+            sketch_only: false,
             is_linux: false,
             is_windows: false,
             shell: "bash".to_string(),

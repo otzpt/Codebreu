@@ -403,6 +403,9 @@ impl ProfilePickerDelegate {
             builtin_profiles::ASK => Some("Chat about your codebase."),
             builtin_profiles::LEAN => Some("Read and edit code with a small toolset."),
             builtin_profiles::MINIMAL => Some("Chat about anything with no tools."),
+            builtin_profiles::CHECK => {
+                Some("Get answers that are tested first, in a .sketch folder.")
+            }
             _ => None,
         }
     }
@@ -976,6 +979,7 @@ mod tests {
                                         enable_all_context_servers: None,
                                         context_servers: Default::default(),
                                         default_model: None,
+                                        sketch_only: None,
                                     },
                                 )
                             })
