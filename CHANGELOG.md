@@ -4,6 +4,16 @@ Notable changes to Codebreu, called V-Agent up to 1.2.2. Releases before 1.0.1 a
 [GitHub releases page](https://github.com/otzpt/Codebreu/releases). Work that is
 planned but not done lives in [ROADMAP.md](./ROADMAP.md).
 
+## 1.3.2 (unreleased)
+
+### Fixed
+
+- In long chats, models from OpenAI compatible providers could start writing
+  their thinking into the answer, because Codebreu sent their earlier thinking
+  back as if it were part of the answer. Taken from Zed (#68113).
+- When Codebreu asks a model to send a lost tool call again, it now repeats the
+  call, so the model can see it even if the provider drops earlier thinking.
+
 ## 1.3.1 (2027-01-01)
 
 Updated to Zed 1.33.0, from 1.28.1. The main changes that come with it:

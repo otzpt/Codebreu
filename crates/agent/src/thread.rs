@@ -623,21 +623,25 @@ fn codeblock_tag(full_path: &Path, line_range: Option<&RangeInclusive<u32>>) -> 
 }
 
 impl AgentMessage {
-    /// Whether the model ended its turn with nothing but thinking that contains
-    /// tool call markup. Some local models do this, and the call never runs.
-    fn wrote_tool_call_in_thinking(&self) -> bool {
-        let mut found_markup = false;
+    /// The tool call markup in the thinking, when the model ended its turn with
+    /// nothing but thinking. Some local models do this, and the call never runs.
+    fn tool_call_in_thinking(&self) -> Option<&str> {
+        let mut tool_call = None;
         for content in &self.content {
             match content {
                 AgentMessageContent::Text(text) if text.trim().is_empty() => {}
-                AgentMessageContent::Text(_) | AgentMessageContent::ToolUse(_) => return false,
+                AgentMessageContent::Text(_) | AgentMessageContent::ToolUse(_) => return None,
                 AgentMessageContent::Thinking { text, .. } => {
-                    found_markup |= text.contains("<tool_call>") || text.contains("<function=");
+                    let start = ["<tool_call>", "<function="]
+                        .iter()
+                        .filter_map(|marker| text.find(marker))
+                        .min();
+                    tool_call = start.and_then(|start| text.get(start..)).or(tool_call);
                 }
                 AgentMessageContent::RedactedThinking(_) => {}
             }
         }
-        found_markup
+        tool_call
     }
 
     pub fn to_markdown(&self) -> String {
@@ -3511,7 +3515,7 @@ impl Thread {
                 let should_resend = this.update(cx, |this, _| {
                     let wrote_tool_call_in_thinking = matches!(
                         this.last_message(),
-                        Some(Message::Agent(message)) if message.wrote_tool_call_in_thinking()
+                        Some(Message::Agent(message)) if message.tool_call_in_thinking().is_some()
                     );
                     had_tools && wrote_tool_call_in_thinking && !this.end_turn_at_next_boundary()
                 })?;
@@ -5528,8 +5532,11 @@ fn history_message_to_request(
             .find(|message| !matches!(message, Message::Compaction(_)))
         && reply.asked_to_resend_tool_call
     {
+        // Some providers leave earlier thinking out of the request, and a compaction
+        // replaces it, so the model only sees the call if it is repeated here.
+        let tool_call = reply.tool_call_in_thinking().unwrap_or_default();
         for message in &mut request_messages {
-            message.content = vec![RESEND_TOOL_CALL_MESSAGE.into()];
+            message.content = vec![format!("{RESEND_TOOL_CALL_MESSAGE}\n\n{tool_call}").into()];
         }
     }
     request_messages
@@ -7739,6 +7746,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_tool_call_in_thinking_starts_at_the_first_marker() {
+        let message = AgentMessage {
+            content: vec![AgentMessageContent::Thinking {
+                text: "Now.\n<function=write_file>\n</function>\n<tool_call>".into(),
+                signature: None,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            message.tool_call_in_thinking(),
+            Some("<function=write_file>\n</function>\n<tool_call>")
+        );
     }
 
     #[test]

@@ -576,6 +576,11 @@ async fn test_tool_call_inside_thinking_is_requested_again(cx: &mut TestAppConte
             .string_contents()
             .contains("written inside your thinking")
     );
+    assert!(
+        last_message
+            .string_contents()
+            .ends_with("<tool_call>\n<function=write_file>")
+    );
 
     fake.send_last_text(&model, "Done");
     fake.end_last(&model);
@@ -672,6 +677,11 @@ async fn test_resend_request_survives_compaction(cx: &mut TestAppContext) {
         last_message
             .string_contents()
             .contains("written inside your thinking")
+    );
+    assert!(
+        last_message
+            .string_contents()
+            .ends_with("<tool_call>\n<function=write_file>")
     );
 }
 
