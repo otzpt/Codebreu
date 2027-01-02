@@ -632,7 +632,10 @@ impl AgentMessage {
                 AgentMessageContent::Text(text) if text.trim().is_empty() => {}
                 AgentMessageContent::Text(_) | AgentMessageContent::ToolUse(_) => return None,
                 AgentMessageContent::Thinking { text, .. } => {
-                    let start = text.find("<tool_call>").or_else(|| text.find("<function="));
+                    let start = ["<tool_call>", "<function="]
+                        .iter()
+                        .filter_map(|marker| text.find(marker))
+                        .min();
                     tool_call = start.and_then(|start| text.get(start..)).or(tool_call);
                 }
                 AgentMessageContent::RedactedThinking(_) => {}
@@ -7743,6 +7746,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_tool_call_in_thinking_starts_at_the_first_marker() {
+        let message = AgentMessage {
+            content: vec![AgentMessageContent::Thinking {
+                text: "Now.\n<function=write_file>\n</function>\n<tool_call>".into(),
+                signature: None,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            message.tool_call_in_thinking(),
+            Some("<function=write_file>\n</function>\n<tool_call>")
+        );
     }
 
     #[test]
