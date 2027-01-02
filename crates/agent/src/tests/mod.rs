@@ -194,6 +194,7 @@ pub(crate) struct FakeThreadEnvironment {
     subagent_handle: Option<Rc<FakeSubagentHandle>>,
     terminal_creations: Arc<AtomicUsize>,
     terminal_output_limits: std::cell::RefCell<Vec<Option<u64>>>,
+    sandbox_wraps: std::cell::RefCell<Vec<Option<acp_thread::SandboxWrap>>>,
     subagent_models: std::cell::RefCell<Vec<Option<AgentModelId>>>,
 }
 
@@ -220,6 +221,10 @@ impl FakeThreadEnvironment {
         self.terminal_output_limits.borrow().clone()
     }
 
+    pub(crate) fn sandbox_wraps(&self) -> Vec<Option<acp_thread::SandboxWrap>> {
+        self.sandbox_wraps.borrow().clone()
+    }
+
     fn subagent_models(&self) -> Vec<Option<AgentModelId>> {
         self.subagent_models.borrow().clone()
     }
@@ -232,10 +237,11 @@ impl crate::ThreadEnvironment for FakeThreadEnvironment {
         _extra_env: Vec<(String, String)>,
         _cwd: Option<std::path::PathBuf>,
         output_byte_limit: Option<u64>,
-        _sandbox_wrap: Option<acp_thread::SandboxWrap>,
+        sandbox_wrap: Option<acp_thread::SandboxWrap>,
         _cx: &mut AsyncApp,
     ) -> Task<Result<Rc<dyn crate::TerminalHandle>>> {
         self.terminal_creations.fetch_add(1, Ordering::SeqCst);
+        self.sandbox_wraps.borrow_mut().push(sandbox_wrap);
         self.terminal_output_limits
             .borrow_mut()
             .push(output_byte_limit);
@@ -1922,6 +1928,107 @@ async fn test_concurrent_tool_calls(cx: &mut TestAppContext) {
 
         assert!(text.contains("Ding"));
     });
+}
+
+#[gpui::test]
+async fn test_sketch_only_profile_drops_tools_it_cannot_limit(cx: &mut TestAppContext) {
+    let ThreadTest {
+        model,
+        fake,
+        thread,
+        fs,
+        ..
+    } = setup(cx, TestModel::Fake).await;
+    thread.update(cx, |thread, cx| {
+        let project = thread.project().clone();
+        thread.add_tool(EchoTool);
+        thread.add_tool(GrepTool::new(project.clone()));
+        let environment = Rc::new(FakeThreadEnvironment::default());
+        thread.add_tool(crate::TerminalTool::new(
+            project.clone(),
+            environment.clone(),
+        ));
+        thread.add_tool(crate::SandboxedTerminalTool::new(project, environment));
+        cx.notify();
+    });
+    let tools = json!({
+        EchoTool::NAME: true,
+        GrepTool::NAME: true,
+        crate::TerminalTool::NAME: true,
+    });
+    fs.insert_file(
+        paths::settings_file(),
+        json!({
+            "agent": {
+                "profiles": {
+                    "limited": { "name": "Limited", "sketch_only": true, "tools": tools },
+                    "free": { "name": "Free", "tools": tools },
+                }
+            }
+        })
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    cx.run_until_parked();
+
+    let offered_tools = |profile: &str, cx: &mut TestAppContext| {
+        thread
+            .update(cx, |thread, cx| {
+                thread.set_profile(AgentProfileId(profile.into()), cx);
+                thread.send(ClientUserMessageId::new(), ["test"], cx)
+            })
+            .map(drop)
+            .unwrap();
+        cx.run_until_parked();
+        let completion = fake.pending_completions().pop().unwrap();
+        completion
+            .tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        offered_tools("free", cx),
+        [EchoTool::NAME, GrepTool::NAME, crate::TerminalTool::NAME]
+    );
+    assert_eq!(
+        offered_tools("limited", cx),
+        [GrepTool::NAME, crate::TerminalTool::NAME]
+    );
+
+    // A tool offered before a switch to the limited profile must not run after it.
+    offered_tools("free", cx);
+    thread.update(cx, |thread, cx| {
+        thread.set_profile(AgentProfileId("limited".into()), cx)
+    });
+    fake.send_last_event(
+        &model,
+        LanguageModelCompletionEvent::ToolUse(LanguageModelToolUse {
+            id: "late".into(),
+            name: EchoTool::NAME.into(),
+            raw_input: json!({"text": "hi"}).to_string(),
+            input: language_model::LanguageModelToolUseInput::Json(json!({"text": "hi"})),
+            is_input_complete: true,
+            thought_signature: None,
+        }),
+    );
+    fake.end_last(&model);
+    cx.run_until_parked();
+    let completion = fake.pending_completions().pop().unwrap();
+    let results = completion.messages.last().unwrap().content.clone();
+    assert!(
+        matches!(
+            results.as_slice(),
+            [MessageContent::ToolResult(result)] if result.is_error
+        ),
+        "{results:?}"
+    );
+
+    // Nothing would hold a command to `.sketch/` without the sandbox.
+    disable_sandboxing(cx);
+    assert_eq!(offered_tools("limited", cx), [GrepTool::NAME]);
 }
 
 #[gpui::test]

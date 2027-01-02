@@ -2,6 +2,7 @@ mod reindent;
 mod streaming_fuzzy_matcher;
 mod streaming_parser;
 
+use crate::sketch::{ensure_inside, prepare_sketch_path};
 use crate::{GlobalSkillFiles, Thread, ToolCallEventStream};
 use acp_thread::Diff;
 use action_log::ActionLog;
@@ -688,6 +689,15 @@ impl EditSession {
         event_stream: &ToolCallEventStream,
         cx: &mut AsyncApp,
     ) -> Result<Self, String> {
+        let (sketch, path) = if event_stream.sketch_only() {
+            let (sketch, path) = prepare_sketch_path(&context.project, &path, cx)
+                .await
+                .map_err(|error| error.to_string())?;
+            (Some(sketch), path)
+        } else {
+            (None, path)
+        };
+
         let target = if let Some(abs_path) =
             resolve_global_skill_path_for_edit_session(mode, &path, &context, cx).await?
         {
@@ -716,6 +726,13 @@ impl EditSession {
             abs_path,
             project_path,
         } = target;
+
+        if let Some(sketch) = sketch {
+            let fs = cx.update(|cx| context.project.read(cx).fs().clone());
+            ensure_inside(fs.as_ref(), &sketch, &abs_path)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
 
         event_stream.update_fields(|update| {
             update.locations(vec![acp::ToolCallLocation::new(abs_path.clone())])

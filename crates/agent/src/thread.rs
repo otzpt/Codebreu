@@ -16,6 +16,7 @@ use crate::sandboxing::{
     sandbox_worktree_writable_paths, sandboxing_available_for_project,
     sandboxing_enabled_for_project,
 };
+use crate::sketch::{SKETCH_FOLDER, allowed_in_sketch_only};
 use agent_client_protocol::v2::schema as acp_v2;
 use agent_settings::{
     AgentProfileId, AgentProfileSettings, AgentSettings, AutoCompactThreshold, COMPACTION_PROMPT,
@@ -1967,7 +1968,12 @@ impl Thread {
         drop(grants);
 
         let project = self.project.read(cx);
-        let baseline_writable_paths = sandbox_worktree_writable_paths(project, cx);
+        let mut baseline_writable_paths = sandbox_worktree_writable_paths(project, cx);
+        if self.sketch_only(cx) {
+            for path in &mut baseline_writable_paths {
+                path.push(SKETCH_FOLDER);
+            }
+        }
         let git_paths = sandbox_git_dirs(project, cx);
 
         let key = SandboxStatusKey {
@@ -2443,6 +2449,14 @@ impl Thread {
 
     pub fn profile(&self) -> &AgentProfileId {
         &self.profile_id
+    }
+
+    /// Whether this thread's profile may only write inside `.sketch/`.
+    fn sketch_only(&self, cx: &App) -> bool {
+        AgentSettings::get_global(cx)
+            .profiles
+            .get(&self.profile_id)
+            .is_some_and(|profile| profile.sketch_only)
     }
 
     /// Whether this thread's profile was downgraded to `minimal` at thread start
@@ -4120,21 +4134,32 @@ impl Thread {
         // A workspace can become restricted after a thread has already started.
         // Tools that aren't allowed in restricted workspaces must never run in
         // that state, even though they were exposed to the model earlier.
-        if !tool.allow_in_restricted_mode()
+        let refusal = if !tool.allow_in_restricted_mode()
             && TrustedWorktrees::has_restricted_worktrees(
                 &self.project.read(cx).worktree_store(),
                 cx,
-            )
+            ) {
+            Some("workspace has become restricted")
+        } else if self.sketch_only(cx)
+            && !self
+                .enabled_tools(cx)
+                .values()
+                .any(|enabled| Arc::ptr_eq(enabled, &tool))
         {
+            // The same goes for a switch to a `sketch_only` profile during a reply. A call
+            // that is already running finishes under the profile it was started with.
+            Some("this tool is not available in the current mode")
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
             return Task::ready((
                 owning_message_ix,
                 LanguageModelToolResult {
                     tool_use_id,
                     tool_name,
                     is_error: true,
-                    content: vec![LanguageModelToolResultContent::Text(Arc::from(
-                        "workspace has become restricted",
-                    ))],
+                    content: vec![LanguageModelToolResultContent::Text(Arc::from(refusal))],
                     output: None,
                     loaded_tools: Vec::new(),
                 },
@@ -4151,7 +4176,8 @@ impl Thread {
             cancellation_rx,
             self.sandbox_grants.clone(),
             Some(cx.weak_entity()),
-        );
+        )
+        .with_sketch_only(self.sketch_only(cx));
         tool_event_stream.update_fields(|update| update.status(acp_v2::ToolCallStatus::InProgress));
         let supports_images = self.model().is_some_and(|model| model.supports_images());
         let tool_result = tool.run(tool_input, tool_event_stream, cx);
@@ -4682,8 +4708,14 @@ impl Thread {
                     tool_name.as_ref()
                 };
 
+                // Without the sandbox nothing would hold a command to `.sketch/`.
+                let allowed_by_sketch_only = !profile.sketch_only
+                    || (allowed_in_sketch_only(profile_tool_name)
+                        && (!terminal_variant || use_sandboxed_terminal));
+
                 if tool.supports_provider(&model.provider_id())
                     && profile.is_tool_enabled(profile_tool_name)
+                    && allowed_by_sketch_only
                 {
                     match (tool_name.as_ref(), use_sandboxed_terminal) {
                         (TerminalTool::NAME, false) | (SandboxedTerminalTool::NAME, true) => {
@@ -4707,7 +4739,9 @@ impl Thread {
         let mut duplicate_tool_names = HashSet::default();
         for (server_id, server_tools) in self.context_server_registry.read(cx).servers() {
             for (tool_name, tool) in server_tools {
-                if profile.is_context_server_tool_enabled(&server_id.0, &tool_name) {
+                if !profile.sketch_only
+                    && profile.is_context_server_tool_enabled(&server_id.0, &tool_name)
+                {
                     let tool_name: SharedString =
                         provider_compatible_tool_name(tool_name.as_ref()).into();
                     if !seen_tools.insert(tool_name.clone()) {
@@ -4890,6 +4924,7 @@ impl Thread {
                 self.project.read(cx),
                 cx,
             ),
+            sketch_only: self.sketch_only(cx),
             is_linux: cfg!(target_os = "linux"),
             is_windows: cfg!(target_os = "windows"),
             shell: crate::sandboxing::terminal_shell_name(self.project.read(cx), cx),
@@ -6232,6 +6267,8 @@ pub struct ToolCallEventStream {
     /// sandbox grant is recorded so it survives reopening. `None` in tests and
     /// for streams not tied to a live thread.
     thread: Option<WeakEntity<Thread>>,
+    /// Whether the thread's profile may only write inside `.sketch/`.
+    sketch_only: bool,
 }
 
 impl ToolCallEventStream {
@@ -6316,7 +6353,18 @@ impl ToolCallEventStream {
             cancellation_rx,
             sandbox_grants,
             thread,
+            sketch_only: false,
         }
+    }
+
+    pub(crate) fn with_sketch_only(mut self, sketch_only: bool) -> Self {
+        self.sketch_only = sketch_only;
+        self
+    }
+
+    /// Whether the tool call may only write inside `.sketch/`. See [`crate::sketch`].
+    pub(crate) fn sketch_only(&self) -> bool {
+        self.sketch_only
     }
 
     /// Whether the owning thread is a subagent, so prompts can say "for this
