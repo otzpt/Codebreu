@@ -91,9 +91,7 @@ pub(crate) async fn prepare_sketch_path(
     path: &Path,
     cx: &mut AsyncApp,
 ) -> Result<(PathBuf, PathBuf)> {
-    let (worktree, path) = cx
-        .update(|cx| find_in_sketch(project, path, cx))
-        .ok_or_else(outside_sketch)?;
+    let (worktree, path) = cx.update(|cx| find_in_sketch(project, path, cx))?;
     let sketch = prepare_sketch_folder(project, &worktree, cx).await?;
     Ok((sketch, path))
 }
@@ -102,22 +100,33 @@ fn find_in_sketch(
     project: &Entity<Project>,
     path: &Path,
     cx: &App,
-) -> Option<(Entity<Worktree>, PathBuf)> {
+) -> Result<(Entity<Worktree>, PathBuf)> {
     let project = project.read(cx);
-    if let Some(project_path) = project.find_project_path(path, cx) {
-        let folder = RelPath::from_unix_str(SKETCH_FOLDER).ok()?;
-        let worktree = project.worktree_for_id(project_path.worktree_id, cx)?;
-        return project_path
+    // Without the root name, as in `.sketch/a.c`, the path only has one meaning
+    // when one folder is open.
+    if path.starts_with(SKETCH_FOLDER) {
+        let mut worktrees = project.visible_worktrees(cx);
+        let worktree = worktrees.next().context("no project folder is open")?;
+        ensure!(
+            worktrees.next().is_none(),
+            "several project folders are open. Start the path with the name of one of them."
+        );
+        let path = worktree.read(cx).abs_path().join(path);
+        return Ok((worktree, path));
+    }
+    let project_path = project
+        .find_project_path(path, cx)
+        .ok_or_else(outside_sketch)?;
+    ensure!(
+        project_path
             .path
-            .starts_with(folder)
-            .then(|| (worktree, path.to_path_buf()));
-    }
-    if !path.starts_with(SKETCH_FOLDER) {
-        return None;
-    }
-    let worktree = project.visible_worktrees(cx).next()?;
-    let path = worktree.read(cx).abs_path().join(path);
-    Some((worktree, path))
+            .starts_with(RelPath::from_unix_str(SKETCH_FOLDER)?),
+        outside_sketch()
+    );
+    let worktree = project
+        .worktree_for_id(project_path.worktree_id, cx)
+        .ok_or_else(outside_sketch)?;
+    Ok((worktree, path.to_path_buf()))
 }
 
 /// Fails unless writing to `path` stays inside `sketch`, which must be a real path.

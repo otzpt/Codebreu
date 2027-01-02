@@ -4134,21 +4134,31 @@ impl Thread {
         // A workspace can become restricted after a thread has already started.
         // Tools that aren't allowed in restricted workspaces must never run in
         // that state, even though they were exposed to the model earlier.
-        if !tool.allow_in_restricted_mode()
+        let refusal = if !tool.allow_in_restricted_mode()
             && TrustedWorktrees::has_restricted_worktrees(
                 &self.project.read(cx).worktree_store(),
                 cx,
-            )
+            ) {
+            Some("workspace has become restricted")
+        } else if self.sketch_only(cx)
+            && !self
+                .enabled_tools(cx)
+                .values()
+                .any(|enabled| Arc::ptr_eq(enabled, &tool))
         {
+            // The same goes for a switch to a `sketch_only` profile during a reply.
+            Some("this tool is not available in the current mode")
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
             return Task::ready((
                 owning_message_ix,
                 LanguageModelToolResult {
                     tool_use_id,
                     tool_name,
                     is_error: true,
-                    content: vec![LanguageModelToolResultContent::Text(Arc::from(
-                        "workspace has become restricted",
-                    ))],
+                    content: vec![LanguageModelToolResultContent::Text(Arc::from(refusal))],
                     output: None,
                     loaded_tools: Vec::new(),
                 },

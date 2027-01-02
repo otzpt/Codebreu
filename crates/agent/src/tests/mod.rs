@@ -1933,7 +1933,11 @@ async fn test_concurrent_tool_calls(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_sketch_only_profile_drops_tools_it_cannot_limit(cx: &mut TestAppContext) {
     let ThreadTest {
-        fake, thread, fs, ..
+        model,
+        fake,
+        thread,
+        fs,
+        ..
     } = setup(cx, TestModel::Fake).await;
     thread.update(cx, |thread, cx| {
         let project = thread.project().clone();
@@ -1993,6 +1997,35 @@ async fn test_sketch_only_profile_drops_tools_it_cannot_limit(cx: &mut TestAppCo
         offered_tools("limited", cx),
         [GrepTool::NAME, crate::TerminalTool::NAME]
     );
+
+    // A tool offered before a switch to the limited profile must not run after it.
+    offered_tools("free", cx);
+    thread.update(cx, |thread, cx| {
+        thread.set_profile(AgentProfileId("limited".into()), cx)
+    });
+    fake.send_last_event(
+        &model,
+        LanguageModelCompletionEvent::ToolUse(LanguageModelToolUse {
+            id: "late".into(),
+            name: EchoTool::NAME.into(),
+            raw_input: json!({"text": "hi"}).to_string(),
+            input: language_model::LanguageModelToolUseInput::Json(json!({"text": "hi"})),
+            is_input_complete: true,
+            thought_signature: None,
+        }),
+    );
+    fake.end_last(&model);
+    cx.run_until_parked();
+    let completion = fake.pending_completions().pop().unwrap();
+    let results = completion.messages.last().unwrap().content.clone();
+    assert!(
+        matches!(
+            results.as_slice(),
+            [MessageContent::ToolResult(result)] if result.is_error
+        ),
+        "{results:?}"
+    );
+
     // Nothing would hold a command to `.sketch/` without the sandbox.
     disable_sandboxing(cx);
     assert_eq!(offered_tools("limited", cx), [GrepTool::NAME]);

@@ -1491,6 +1491,36 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    async fn test_sketch_only_needs_root_name_with_several_folders(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = project::FakeFs::new(cx.executor());
+        fs.insert_tree("/a", json!({})).await;
+        fs.insert_tree("/b", json!({})).await;
+        let (write_tool, _project, _action_log, fs, _thread) =
+            setup_test_with_fs(cx, fs, &[path!("/a").as_ref(), path!("/b").as_ref()]).await;
+        let write = |path: &str, cx: &mut TestAppContext| {
+            let (event_stream, _) = ToolCallEventStream::test();
+            cx.update(|cx| {
+                write_tool.clone().run(
+                    ToolInput::resolved(WriteFileToolInput {
+                        path: path.into(),
+                        content: "new".into(),
+                    }),
+                    event_stream.with_sketch_only(true),
+                    cx,
+                )
+            })
+        };
+
+        assert!(write(".sketch/t.c", cx).await.is_err());
+        assert!(write("b/.sketch/t.c", cx).await.is_ok());
+        // Found in `b` now, but still not what the path says.
+        assert!(write(".sketch/t.c", cx).await.is_err());
+        assert!(!fs.is_dir(path!("/a/.sketch").as_ref()).await);
+        assert!(fs.is_file(path!("/b/.sketch/t.c").as_ref()).await);
+    }
+
     async fn setup_test_with_fs(
         cx: &mut TestAppContext,
         fs: Arc<project::FakeFs>,
